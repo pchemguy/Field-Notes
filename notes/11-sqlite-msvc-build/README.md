@@ -305,9 +305,9 @@ The order of files in `EXTRA_SRC` controls which C definitions a later file can 
 
 ### Adding a project extension
 
-The stock stage (`SQLITE_EXTRA=1`) installs the dispatcher in `EXTRA_SRC` and sets `SQLITE_EXTRA_AUTOEXT`. The project stage (`USE_EXTRAS=1`) calls the sibling `sqlite_ext_*` scripts with no arguments. A hook stages its extension and headers, invokes the helpers, and appends its source and definitions to the caller's `EXTRA_SRC` and `OPT_XTRA`. The stock and project stages share the dispatcher, so leave both switches enabled for SQL registration of the three extensions in the full build. [Project extension hooks][hooks]
+The stock stage (`SQLITE_EXTRA=1`) installs the dispatcher in `EXTRA_SRC` and sets `SQLITE_EXTRA_AUTOEXT`. The project stage (`USE_EXTRAS=1`) calls the sibling `sqlite_ext_*` scripts with no arguments. A hook stages its extension and headers, invokes the helpers, and appends its source and definitions to the caller's `EXTRA_SRC` and `OPT_XTRA`. When the stock stage is disabled, the project stage adds the dispatcher instead. The full build enables both stages because RegexpMatches also needs the stock `regexp.c`. [Project extension hooks][hooks]
 
-For a new extension, the template's alphabet hook shows how to register `alpha_string()`. Its CTD hook shows how to include plain C routines for direct tests. The template's single `sqlite_msbuild_extra.bat` preset exposes the C test APIs with the stock stage disabled. Its full-suite build enables the stock stage as well, so pytest can exercise both those exports through CFFI and the SQL function through Python's `sqlite3` module. [Alphabet hook][alphabet-hook] · [CTD hook][ctd-hook] · [Full-suite build instructions][template-build]
+For a new extension, the template's Alphabet hook shows how to register `alpha_string()`. Its CTD hook shows how to include plain C routines for direct tests. The template's single `sqlite_msbuild_extra.bat` preset exposes the C test APIs with the stock stage disabled. Its full-suite build also enables the stock stage. Both configurations register Alphabet and support the [SQL and C API tests](#testing-the-built-library-from-python) described below. [Alphabet hook][alphabet-hook] · [CTD hook][ctd-hook] · [Full-suite build instructions][template-build]
 
 ## Example MSVC build pipeline
 
@@ -382,6 +382,23 @@ ORDER BY value;
 | alpha | 42 | 1 |
 | alpha | 42 | 2 |
 
+## Testing the built library from Python
+
+### Use custom SQLite in a Conda environment
+
+Conda Python's `sqlite3` normally loads the environment's SQLite shared library. Rebuilding Python is normally unnecessary: use a build that matches the interpreter's architecture and expected SQLite ABI, and make its runtime dependencies available to the loader.
+
+- **Windows (MSVC):** Confirm that the target Python loads `%CONDA_PREFIX%\Library\bin\sqlite3.dll`. In a dedicated environment, close processes using the DLL, rename it as a backup, and copy `out\bin\sqlite3.dll` into its place. [Windows replacement procedure][conda-msvc]
+- **Linux (GCC):** The [Conda build wrapper][conda-wrapper] replaces the file behind `lib/libsqlite3.so.0` in its own prefix (`out/conda` by default), then verifies which library its Python loaded. The caller's `$CONDA_PREFIX` does not select the target.
+
+In a fresh Python process, open `db = sqlite3.connect(":memory:")` and query a feature specific to your build. For the full harness, `db.execute("SELECT str_casefold('ABC')").fetchone()` should return `('abc',)`. For the [Alphabet template][template-sql], `SELECT alpha_string('en', 0, 3)` should return `ABC`.
+
+### Test the C API with CFFI and pytest
+
+[SQLiteExtensionTemplate][template-cffi] uses `USE_TEST=1` to export selected Alphabet and CTD functions from `sqlite3.dll`. In CFFI's **out-of-line API mode**, the builder compiles a Python binding against the component headers and links it to the DLL via `sqlite3.lib`. In **ABI mode**, `ffi.dlopen()` opens the library at runtime without a compiler checking the supplied declarations against those headers.
+
+Pytest fixtures supply the compiled binding's `ffi` and `lib` objects, so tests can call the exports directly. One test passes a Python callback and user data to `lib.ctd_apply_callback()`, then checks `status == lib.CTD_OK` and `result[0] == 32` for the output pointer. [CFFI_Pytest_C_Testing][ctd-cffi] runs this test against standalone `ctd.dll`; the template runs it against CTD inside `sqlite3.dll`, without exposing CTD through SQL.
+
 ## Project family
 
 | Project | What it provides |
@@ -425,3 +442,8 @@ ORDER BY value;
 [exports]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#exports-and-import-library
 [stock]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#sqlite-build-settings-and-stock-extensions
 [registration]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#post-build-registration-checks
+[conda-msvc]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#use-sqlite-from-python-in-a-windows-conda-environment
+[conda-wrapper]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/sqlite_build_conda.sh
+[template-sql]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/README.md#run-sql-tests-with-the-active-python
+[template-cffi]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/README.md#compile-the-cffi-wrapper-and-run-pytest
+[ctd-cffi]: https://github.com/pchemguy/CFFI_Pytest_C_Testing/blob/main/README.md#practical-pytest-and-cffi-patterns
