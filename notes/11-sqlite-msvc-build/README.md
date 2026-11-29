@@ -307,7 +307,7 @@ The order of files in `EXTRA_SRC` controls which C definitions a later file can 
 
 The stock stage (`SQLITE_EXTRA=1`) installs the dispatcher in `EXTRA_SRC` and sets `SQLITE_EXTRA_AUTOEXT`. The project stage (`USE_EXTRAS=1`) calls the sibling `sqlite_ext_*` scripts with no arguments. A hook stages its extension and headers, invokes the helpers, and appends its source and definitions to the caller's `EXTRA_SRC` and `OPT_XTRA`. When the stock stage is disabled, the project stage adds the dispatcher instead. The full build enables both stages because RegexpMatches also needs the stock `regexp.c`. [Project extension hooks][hooks]
 
-For a new extension, the template's Alphabet hook shows how to register `alpha_string()`. Its CTD hook shows how to include plain C routines for direct tests. The template's single `sqlite_msbuild_extra.bat` preset exposes the C test APIs with the stock stage disabled. Its full-suite build also enables the stock stage. Both configurations register Alphabet and support the [SQL and C API tests](#testing-the-built-library-from-python) described below. [Alphabet hook][alphabet-hook] · [CTD hook][ctd-hook] · [Full-suite build instructions][template-build]
+For a new extension, the template's Alphabet hook shows how to register `alpha_string()`. Its CTD hook shows how to include plain C routines for direct tests. The template's single `sqlite_msbuild_extra.bat` preset exposes the C test APIs with the stock stage disabled. Its full-suite build also enables the stock stage. Both configurations register Alphabet for [use from Python](#use-custom-sqlite-in-a-conda-environment) and support [direct C API tests](#test-the-c-api-with-cffi-and-pytest). [Alphabet hook][alphabet-hook] · [CTD hook][ctd-hook] · [Full-suite build instructions][template-build]
 
 ## Example MSVC build pipeline
 
@@ -382,9 +382,7 @@ ORDER BY value;
 | alpha | 42 | 1 |
 | alpha | 42 | 2 |
 
-## Testing the built library from Python
-
-### Use custom SQLite in a Conda environment
+## Use custom SQLite in a Conda environment
 
 Conda Python's `sqlite3` normally loads the environment's SQLite shared library. Rebuilding Python is normally unnecessary: use a build that matches the interpreter's architecture and expected SQLite ABI, and make its runtime dependencies available to the loader.
 
@@ -393,7 +391,7 @@ Conda Python's `sqlite3` normally loads the environment's SQLite shared library.
 
 In a fresh Python process, open `db = sqlite3.connect(":memory:")` and query a feature specific to your build. For the full harness, `db.execute("SELECT str_casefold('ABC')").fetchone()` should return `('abc',)`. For the [Alphabet template][template-sql], `SELECT alpha_string('en', 0, 3)` should return `ABC`.
 
-### Test the C API with CFFI and pytest
+## Test the C API with CFFI and pytest
 
 [SQLiteExtensionTemplate][template-cffi] uses `USE_TEST=1` to export selected Alphabet and CTD functions from `sqlite3.dll`. In CFFI's **out-of-line API mode**, the builder compiles a Python binding against the component headers and links it to the DLL via `sqlite3.lib`. In **ABI mode**, `ffi.dlopen()` opens the library at runtime without a compiler checking the supplied declarations against those headers.
 
