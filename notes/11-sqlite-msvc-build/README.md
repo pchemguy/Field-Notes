@@ -21,7 +21,7 @@ Two Tcl utilities prepare the selected extension sources.
 - `patch_sqlite_misc_autoext.tcl` converts loadable-extension entry points into core-callable initializers, preserves non-core loadable-extension wrappers, avoids symbol collisions with shell-integrated copies, and generates the aggregate `sqlite3ExtraAutoExtInit()` dispatcher.
 - `bundle_extra_src.tcl` recursively expands local header and C-source dependencies so each extra source is self-contained when appended to the amalgamation.
 
-The maintained MSVC batch script obtains SQLite, builds or reuses ZLIB, stages ICU from an active Conda environment, and prepares both stock and project extensions. It builds from a separate directory and collects the executable, libraries, headers and runtime DLLs. The primary source for the script and its prerequisites is the [Windows/MSVC build guide][build-guide]. For a worked extension with SQL and C API tests, see [SQLiteExtensionTemplate][template].
+The maintained MSVC batch script obtains SQLite, builds or reuses ZLIB, stages ICU from an active Conda environment, and prepares both stock and project extensions. It builds from a separate directory and collects the executable, libraries, headers and runtime DLLs. The [Windows/MSVC build guide][build-guide] covers the prerequisites and presets. The [Linux/GCC harness][gcc-guide] uses the same Tcl tools. For a worked extension with SQL and C API tests, see [SQLiteExtensionTemplate][template].
 
 These scripts are an experimental use of SQLite's build internals. Their compatibility depends on the SQLite source version being built. The note is intended both as implementation documentation and as a basis for technical review of the use of `SQLITE_EXTRA_AUTOEXT`, the source transformations, and the interaction between modules compiled into both `sqlite3.c` and `shell.c`.
 
@@ -305,20 +305,24 @@ The order of files in `EXTRA_SRC` controls which C definitions a later file can 
 
 ### Adding a project extension
 
-The stock stage (`SQLITE_EXTRA=1`) installs the dispatcher in `EXTRA_SRC` and sets `SQLITE_EXTRA_AUTOEXT`. The project stage (`USE_EXTRAS=1`) calls the sibling `sqlite_ext_*` scripts with no arguments. A hook stages its extension and headers, invokes the helpers, and appends its source and definitions to the caller's `EXTRA_SRC` and `OPT_XTRA`. When the stock stage is disabled, the project stage adds the dispatcher instead. The full build enables both stages because RegexpMatches also needs the stock `regexp.c`. [Project extension hooks][hooks]
+On Windows, the stock stage (`SQLITE_EXTRA=1`) adds `misc_ext_init.c` to `EXTRA_SRC` and sets `SQLITE_EXTRA_AUTOEXT`. With `USE_EXTRAS=1`, the driver calls each sibling `sqlite_ext_*` hook with no arguments. Each enabled hook stages its inputs, runs the Tcl helpers, and appends its sources and definitions to the caller's `EXTRA_SRC` and `OPT_XTRA`. In a project-only build, the driver adds the dispatcher after the hooks if they selected any sources. For that configuration, set `SQLITE_ENABLE_REGEXPMATCHES=0` because RegexpMatches needs the stock `regexp.c`. [MSVC project hooks][hooks]
 
-For a new extension, the template's Alphabet hook shows how to register `alpha_string()`. Its CTD hook shows how to include plain C routines for direct tests. The template's single `sqlite_msbuild_extra.bat` preset exposes the C test APIs with the stock stage disabled. Its full-suite build also enables the stock stage. Both configurations register Alphabet for [use from Python](#use-custom-sqlite-in-a-conda-environment) and support [direct C API tests](#test-the-c-api-with-cffi-and-pytest). [Alphabet hook][alphabet-hook] · [CTD hook][ctd-hook] · [Full-suite build instructions][template-build]
+On Linux, the GCC driver sources sibling `sqlite_ext_*.sh` hooks in filename order after selecting the stock modules. Each hook checks its prerequisites and registers source files and any SQL checks. When at least one source is selected, the driver lists `misc_ext_init.c` last in `EXTRA_SRC` and runs the Tcl helpers on the staged modules as one group. [GCC project hooks][gcc-hooks]
+
+InfoSchema illustrates a hook for an extension that already supplies a core initializer. The MSVC hook stages `infoschema.c` and adds `SQLITE_ENABLE_INFOSCHEMA`. The generated dispatcher calls `sqlite3InfoschemaInit(db)`, which registers read-only, eponymous-only virtual tables. A new connection can immediately run `SELECT * FROM funcs` to list its SQL functions. [InfoSchema hook][infoschema-hook] · [InfoSchema implementation][infoschema-src]
+
+SQLiteExtensionTemplate's Alphabet hook stages an extension whose initializer registers `alpha_string()` and the `letters` and `digits` virtual tables. Its CTD hook adds plain C routines for direct tests. The template's single `sqlite_msbuild_extra.bat` preset exposes both C test APIs with the stock stage disabled. Its full-suite build also enables the stock stage. Both configurations register Alphabet for [use from Python](#use-custom-sqlite-in-a-conda-environment) and support [direct C API tests](#test-the-c-api-with-cffi-and-pytest). [Alphabet hook][alphabet-hook] · [CTD hook][ctd-hook] · [Full-suite build instructions][template-build]
 
 ## Example MSVC build pipeline
 
 The maintained `sqlite_msbuild.bat` demonstrates the complete integration in a Windows/MSVC build. Its paths are relative to the directory containing the script. [MSVC build script][build-script] · [Build guide][build-guide]
 
 1. Select the build switches and verify the MSVC toolchain and Windows SDK. The helper can activate an installed x64 toolchain. For x86, start in an initialized x86 Native Tools prompt.
-2. Download or reuse the SQLite source snapshot in `out\cache` and extract it into `out\sqlite`. When ZLIB is enabled, the harness builds or reuses it under `out\sqlite\compat\zlib`. The stock extension stage enables ZLIB for modules such as SQLAR.
+2. Download or reuse the SQLite source snapshot in `out\cache` and extract it into `out\sqlite`. When ZLIB is enabled, the harness builds or reuses it under `out\sqlite\compat\zlib`. The stock stage enables ZLIB for modules such as SQLAR. SQLite links `zlib.lib` statically by default. The collector also copies `zlib1.dll` if present.
 3. When ICU is enabled, stage its headers, import libraries and runtime DLLs from an active Conda installation matching the target architecture. The MSVC harness uses that installation as its ICU provider.
 4. Generate `tsrc`, select the stock modules and their compile definitions, and run the patcher and bundler. Run the project hooks after the stock stage. Both use SQLite's generated Jim Tcl interpreter.
 5. Build the initial `sqlite3.def` and its prerequisite static library in `out\build`. The harness rebuilds the export definition from `dumpbin /linkermember:2 libsqlite3.lib`, then invokes NMake with the assembled sources and requested target. It regenerates the DLL import library with `lib.exe` for the target architecture. [Exports and import library][exports]
-6. Collect the shell, SQLite DLL and enabled runtime DLLs in `out\bin`, the generated headers in `out\include`, `sqlite3.def` and the import library `sqlite3.lib` in `out\lib\import`, and the static library `libsqlite3.lib` in `out\lib\static`. [Packaged artifacts][artifacts]
+6. Collect the shell, SQLite DLL and available runtime DLLs in `out\bin`, the generated headers in `out\include`, `sqlite3.def` and the import library `sqlite3.lib` in `out\lib\import`, and the static library `libsqlite3.lib` in `out\lib\static`. Collection is best effort. Check that the files your client uses are present and current. [Packaged artifacts][artifacts]
 
 The following four-module example shows how the build variables fit together inside the harness. It uses the harness's existing paths after `.target_source` has run. The production script specifies the full stock list, checks each helper's exit status and runs the project hooks before the final NMake build.
 
@@ -353,20 +357,27 @@ The full script also configures ordinary SQLite facilities independently of the 
 
 ### Build and verify on Windows
 
-From a `cmd.exe` prompt, open `SQLite-ICU-MinGW\Current\MSVC` in a checkout path without spaces. For the default build, activate a Conda environment containing ICU for the target architecture. Use a separate build base for each architecture or feature configuration. Build the shell and query all three project extensions on a fresh connection.
+Run these commands from `SQLite-ICU-MinGW\Current\MSVC` in `cmd.exe` with an active Conda environment containing ICU for the target architecture. Use a separate build base for each architecture or configuration. Choose a path without spaces or `!` because the upstream NMake rules use unquoted paths and the batch driver uses delayed expansion. The full preset selects every bundled project hook. Use `sqlite_msbuild.bat` directly for a custom selection. [MSVC presets][presets]
 
 ```cmd
-cmd /d /c sqlite_msbuild.bat
-out\bin\sqlite3.exe -list -noheader :memory: "SELECT str_casefold('ABC'), length(pblob_pack('[1,2]', '<f4')), regexp_matches('[0-9]+', 'a12b3');"
+cmd /d /c sqlite_msbuild_bare_icu_ext_extra.bat
+out\bin\sqlite3.exe -batch -init NUL -list -noheader :memory: ^
+  "SELECT sqlite_compileoption_used('EXTRA_AUTOEXT') AS dispatcher;" ^
+  "SELECT name, narg FROM funcs WHERE builtin = 1 AND name = 'abs' AND narg = 1;" ^
+  "SELECT str_casefold('ABC'), length(pblob_pack('[1,2]', '<f4')), regexp_matches('[0-9]+', 'a12b3');"
 ```
 
-Expected output from the full build is one row.
+The full build prints these rows on a fresh connection.
 
 ```text
+1
+abs|1
 abc|12|["12","3"]
 ```
 
-The middle value counts eight bytes for the two binary32 elements and four bytes for the PackedBlob trailer. To check an application's linkage and registrations, run the same query through a connection opened by that application. [MSVC registration checks][registration]
+The first row confirms that SQLite was compiled with the dispatcher option. The second exercises InfoSchema by looking up the built-in one-argument `abs` function. The last row exercises ICUex, PackedBlob and RegexpMatches. The `12` counts eight bytes for two binary32 elements and four bytes for the PackedBlob trailer. [MSVC registration checks][registration]
+
+The default shell embeds SQLite and registers some stock modules itself. To verify the packaged DLL, run the queries through an application that loads it. For an x86 build, inspect `dumpbin /exports out\bin\sqlite3.dll` for the public name `sqlite3_open` and link and run an x86 client against `out\lib\import\sqlite3.lib`. The harness's export filter can skip the decorated symbol `_sqlite3_open`. [Exports and import library][exports]
 
 To exercise the two stock initializers in the dispatcher example, run the following statements on the same connection. The CSV module supplies the columns `c0` and `c1`. The Series module supplies the two values used in the join.
 
@@ -382,12 +393,26 @@ ORDER BY value;
 | alpha | 42 | 1 |
 | alpha | 42 | 2 |
 
+### Using a registered virtual table in a view
+
+`PRAGMA trusted_schema;` reports the effective setting on the connection that will run the query. SQLite's library default is `ON`. The compiler option `-DSQLITE_TRUSTED_SCHEMA=1` makes that default explicit. The upstream shell turns it `OFF` when opening a connection in normal mode, so a fresh shell and an application linked to the same build can report different values. An application can change its own setting with the pragma or `SQLITE_DBCONFIG_TRUSTED_SCHEMA`. [Compile-time option][trusted-build] · [PRAGMA trusted_schema][trusted-pragma] · [Shell connection setup][shell-open]
+
+In the full build, the direct query against `funcs` works with either setting. InfoSchema leaves its virtual tables at SQLite's default safety level. With trust off, querying a stored view in `main` that reads `funcs` raises `unsafe use of virtual table "funcs"`. [InfoSchema implementation][infoschema-src]
+
+In the template build, Alphabet marks `digits` and `letters` with `SQLITE_VTAB_INNOCUOUS`. Run its view example on a fresh in-memory connection. The query returns `F` with trust off. [Alphabet view test][alphabet-view]
+
+```sql
+PRAGMA trusted_schema = OFF;
+CREATE VIEW main.hex_digits AS SELECT digit FROM digits(16);
+SELECT max(digit) FROM main.hex_digits;
+```
+
 ## Use custom SQLite in a Conda environment
 
-Conda Python's `sqlite3` normally loads the environment's SQLite shared library. Rebuilding Python is normally unnecessary: use a build that matches the interpreter's architecture and expected SQLite ABI, and make its runtime dependencies available to the loader.
+Conda Python's `sqlite3` normally loads the environment's SQLite shared library. To use the custom build with the existing interpreter, match its architecture and expected SQLite ABI and make its runtime dependencies available to the loader.
 
-- **Windows (MSVC):** Confirm that the target Python loads `%CONDA_PREFIX%\Library\bin\sqlite3.dll`. In a dedicated environment, close processes using the DLL, rename it as a backup, and copy `out\bin\sqlite3.dll` into its place. [Windows replacement procedure][conda-msvc]
-- **Linux (GCC):** The [Conda build wrapper][conda-wrapper] replaces the file behind `lib/libsqlite3.so.0` in its own prefix (`out/conda` by default), then verifies which library its Python loaded. The caller's `$CONDA_PREFIX` does not select the target.
+- On **Windows**, run `python tool\sqlite3_dll_path.py` from the MSVC harness directory with the target interpreter. If it reports `%CONDA_PREFIX%\Library\bin\sqlite3.dll` in your dedicated environment, close processes using that DLL, rename it as a backup, and copy `out\bin\sqlite3.dll` into its place. [Windows replacement procedure][conda-msvc]
+- On **Linux**, run `./sqlite_build_conda.sh --preset full` from the GCC harness directory. The wrapper installs SQLite in its own prefix (`out/conda` by default), replacing the file behind `lib/libsqlite3.so.0`. It checks which library the prefix's Python loaded and compares it byte for byte with the build. Use `./out/conda/bin/python` to query it. [Conda wrapper][conda-wrapper] · [GCC setup and verification][conda-gcc]
 
 In a fresh Python process, open `db = sqlite3.connect(":memory:")` and query a feature specific to your build. For the full harness, `db.execute("SELECT str_casefold('ABC')").fetchone()` should return `('abc',)`. For the [Alphabet template][template-sql], `SELECT alpha_string('en', 0, 3)` should return `ABC`.
 
@@ -401,11 +426,12 @@ Pytest fixtures supply the compiled binding's `ffi` and `lib` objects, so tests 
 
 | Project | What it provides |
 | --- | --- |
-| [SQLite-ICU-MinGW / Current][current] | Platform-specific SQLite builds, including [Windows/MSVC][msvc] and [Linux/GCC][gcc]. The full MSVC build combines stock `ext/misc` modules with the three extensions below. |
-| [SQLiteExtensionTemplate][template] | A worked extension and test project. The alphabet example registers `alpha_string()`. Its pytest suites exercise SQL through Python's `sqlite3` module and call C routines through CFFI. |
-| [SQLitePackedBlob][pblob] | `pblob_pack()` and `pblob_unpack()` convert between one-dimensional numeric JSON arrays and packed IEEE binary16 or binary32 BLOBs in either byte order. Uses SQLite's internal JSON routines and FP16 headers. |
-| [SQLiteICUex][icuex] | Adds the `UTF_CI` and `UTF_CI_AI` collations, `str_casefold()` and `str_normalize()`. Uses public SQLite and ICU APIs and supports both built-in and loadable builds. |
-| [SQLiteRegexpMatches][regexpmatches] | `regexp_matches()` and `regexpi_matches()` return successive non-overlapping matches as a JSON array. The module uses SQLite's JSON internals and the stock `ext/misc/regexp.c` compiler in the same translation unit. |
+| [SQLite-ICU-MinGW / Current][current] | The [Windows/MSVC][msvc] and [Linux/GCC][gcc] harnesses build SQLite with stock `ext/misc` modules and discover project extensions through sibling hooks. |
+| [SQLiteExtensionTemplate][template] | A worked extension and test project. Alphabet registers `alpha_string()` and the `letters` and `digits` virtual tables. Its pytest suites exercise SQL through Python's `sqlite3` and call Alphabet and CTD C routines through CFFI. |
+| [ICUex][icuex] | Adds the `UTF_CI` and `UTF_CI_AI` collations, `str_casefold()` and `str_normalize()`. Uses public SQLite and ICU APIs and supports both built-in and loadable builds. |
+| [InfoSchema][infoschema] | Exposes SQLite metadata through read-only virtual tables. `funcs` lists functions registered on the current connection, `tables` lists user tables in `main`, and `stats` reports database and connection measurements. |
+| [PackedBlob][pblob] | `pblob_pack()` and `pblob_unpack()` convert between one-dimensional numeric JSON arrays and packed IEEE binary16 or binary32 BLOBs in either byte order. Uses SQLite's internal JSON routines and FP16 headers. |
+| [RegexpMatches][regexpmatches] | `regexp_matches()` and `regexpi_matches()` return successive non-overlapping matches as a JSON array. The module uses SQLite's JSON internals and the stock `ext/misc/regexp.c` compiler in the same translation unit. |
 
 ## Scripts
 
@@ -416,9 +442,15 @@ Pytest fixtures supply the compiled binding's `ffi` and `lib` objects, so tests 
 [current]: https://github.com/pchemguy/SQLite-ICU-MinGW/tree/master/Current/
 [msvc]: https://github.com/pchemguy/SQLite-ICU-MinGW/tree/master/Current/MSVC
 [gcc]: https://github.com/pchemguy/SQLite-ICU-MinGW/tree/master/Current/GCC
+[gcc-guide]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/README.md
+[gcc-hooks]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/README.md#project-extension-hooks
+[conda-gcc]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/README.md#use-the-build-from-conda-python
 [template]: https://github.com/pchemguy/SQLiteExtensionTemplate
 [pblob]: https://github.com/pchemguy/SQLitePackedBlob
 [icuex]: https://github.com/pchemguy/SQLiteICUex
+[infoschema]: https://github.com/pchemguy/SQLiteInfoSchema
+[infoschema-src]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/src/infoschema.c
+[infoschema-hook]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/sqlite_ext_infoschema.bat
 [regexpmatches]: https://github.com/pchemguy/SQLiteRegexpMatches
 [makefile]: https://github.com/sqlite/sqlite/blob/master/Makefile.msc
 [amalgamator]: https://github.com/sqlite/sqlite/blob/master/tool/mksqlite3c.tcl
@@ -429,9 +461,11 @@ Pytest fixtures supply the compiled binding's `ffi` and `lib` objects, so tests 
 [bundler]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/bundle_extra_src.tcl
 [hooks]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#project-extension-hooks
 [alphabet-hook]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/sqlite_ext_alphabet.bat
+[alphabet-view]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/alphabet/tests/test_virtual_tables.py
 [ctd-hook]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/sqlite_ext_ctd.bat
 [template-build]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/sqlite_msbuild.md#build-for-the-full-test-suite
 [build-guide]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md
+[presets]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#presets
 [artifacts]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#packaged-artifacts
 [forum]: https://sqlite.org/forum/info/903f721f3e7c0d25
 [ext-header]: https://github.com/sqlite/sqlite/blob/master/src/sqlite3ext.h
@@ -440,6 +474,9 @@ Pytest fixtures supply the compiled binding's `ffi` and `lib` objects, so tests 
 [exports]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#exports-and-import-library
 [stock]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#sqlite-build-settings-and-stock-extensions
 [registration]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#post-build-registration-checks
+[trusted-build]: https://sqlite.org/compile.html#trusted_schema
+[trusted-pragma]: https://sqlite.org/pragma.html#pragma_trusted_schema
+[shell-open]: https://github.com/sqlite/sqlite/blob/acfc08509d16b1c8cc6923e72add62ca889cdc24/src/shell.c.in#L5575-L5582
 [conda-msvc]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#use-sqlite-from-python-in-a-windows-conda-environment
 [conda-wrapper]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/sqlite_build_conda.sh
 [template-sql]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/README.md#run-sql-tests-with-the-active-python
