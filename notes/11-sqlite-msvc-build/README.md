@@ -309,7 +309,7 @@ On Windows, the stock stage (`SQLITE_EXTRA=1`) adds `misc_ext_init.c` to `EXTRA_
 
 On Linux, the GCC driver sources sibling `sqlite_ext_*.sh` hooks in filename order after selecting the stock modules. Each hook checks its prerequisites and registers source files and any SQL checks. When at least one source is selected, the driver lists `misc_ext_init.c` last in `EXTRA_SRC` and runs the Tcl helpers on the staged modules as one group. [GCC project hooks][gcc-hooks]
 
-InfoSchema illustrates a hook for an extension that already supplies a core initializer. The MSVC hook stages `infoschema.c` and adds `SQLITE_ENABLE_INFOSCHEMA`. The generated dispatcher calls `sqlite3InfoschemaInit(db)`, which registers read-only, eponymous-only virtual tables. A new connection can immediately run `SELECT * FROM funcs` to list its SQL functions. [InfoSchema hook][infoschema-hook] · [InfoSchema implementation][infoschema-src]
+InfoSchema illustrates a hook for an extension that already supplies a core initializer. The MSVC hook stages `infoschema.c` and adds `SQLITE_ENABLE_INFOSCHEMA`. The generated dispatcher calls `sqlite3InfoschemaInit(db)`, which registers the `isa()` activation function. With default settings, initialization also attaches a private in-memory database named `information_schema` and creates its public views. On that connection, `SELECT * FROM information_schema.functions` lists the registered SQL functions. [InfoSchema hook][infoschema-hook] · [InfoSchema implementation][infoschema-src]
 
 SQLiteExtensionTemplate's Alphabet hook stages an extension whose initializer registers `alpha_string()` and the `letters` and `digits` virtual tables. Its CTD hook adds plain C routines for direct tests. The template's single `sqlite_msbuild_extra.bat` preset exposes both C test APIs with the stock stage disabled. Its full-suite build also enables the stock stage. Both configurations register Alphabet for [use from Python](#use-custom-sqlite-in-a-conda-environment) and support [direct C API tests](#test-the-c-api-with-cffi-and-pytest). [Alphabet hook][alphabet-hook] · [CTD hook][ctd-hook] · [Full-suite build instructions][template-build]
 
@@ -363,7 +363,7 @@ Run these commands from `SQLite-ICU-MinGW\Current\MSVC` in `cmd.exe` with an act
 cmd /d /c sqlite_msbuild_bare_icu_ext_extra.bat
 out\bin\sqlite3.exe -batch -init NUL -list -noheader :memory: ^
   "SELECT sqlite_compileoption_used('EXTRA_AUTOEXT') AS dispatcher;" ^
-  "SELECT name, narg FROM funcs WHERE builtin = 1 AND name = 'abs' AND narg = 1;" ^
+  "SELECT name, narg FROM information_schema.functions WHERE builtin = 1 AND name = 'abs' AND narg = 1;" ^
   "SELECT str_casefold('ABC'), length(pblob_pack('[1,2]', '<f4')), regexp_matches('[0-9]+', 'a12b3');"
 ```
 
@@ -397,7 +397,7 @@ ORDER BY value;
 
 `PRAGMA trusted_schema;` reports the effective setting on the connection that will run the query. SQLite's library default is `ON`. The compiler option `-DSQLITE_TRUSTED_SCHEMA=1` makes that default explicit. The upstream shell turns it `OFF` when opening a connection in normal mode, so a fresh shell and an application linked to the same build can report different values. An application can change its own setting with the pragma or `SQLITE_DBCONFIG_TRUSTED_SCHEMA`. [Compile-time option][trusted-build] · [PRAGMA trusted_schema][trusted-pragma] · [Shell connection setup][shell-open]
 
-In the full build, the direct query against `funcs` works with either setting. InfoSchema leaves its virtual tables at SQLite's default safety level. With trust off, querying a stored view in `main` that reads `funcs` raises `unsafe use of virtual table "funcs"`. [InfoSchema implementation][infoschema-src]
+InfoSchema marks its helper modules with `SQLITE_VTAB_INNOCUOUS`. With `PRAGMA trusted_schema=OFF`, the public view `information_schema.functions` can still read its `infoschema_functions` helper, so the `abs` query above still returns `abs|1`. [InfoSchema implementation][infoschema-src]
 
 In the template build, Alphabet marks `digits` and `letters` with `SQLITE_VTAB_INNOCUOUS`. Run its view example on a fresh in-memory connection. The query returns `F` with trust off. [Alphabet view test][alphabet-view]
 
@@ -429,7 +429,7 @@ Pytest fixtures supply the compiled binding's `ffi` and `lib` objects, so tests 
 | [SQLite-ICU-MinGW / Current][current] | The [Windows/MSVC][msvc] and [Linux/GCC][gcc] harnesses build SQLite with stock `ext/misc` modules and discover project extensions through sibling hooks. |
 | [SQLiteExtensionTemplate][template] | A worked extension and test project. Alphabet registers `alpha_string()` and the `letters` and `digits` virtual tables. Its pytest suites exercise SQL through Python's `sqlite3` and call Alphabet and CTD C routines through CFFI. |
 | [ICUex][icuex] | Adds the `UTF_CI` and `UTF_CI_AI` collations, `str_casefold()` and `str_normalize()`. Uses public SQLite and ICU APIs and supports both built-in and loadable builds. |
-| [InfoSchema][infoschema] | Exposes SQLite metadata through read-only virtual tables. `funcs` lists functions registered on the current connection, `tables` lists user tables in `main`, and `stats` reports database and connection measurements. |
+| [InfoSchema][infoschema] | Exposes read-only views in `information_schema` by default. `functions` lists registered SQL functions, `tables` inventories ordinary, virtual, and shadow tables in `main`, including those with SQLite-generated names, and `stats` reports database and connection measurements. |
 | [PackedBlob][pblob] | `pblob_pack()` and `pblob_unpack()` convert between one-dimensional numeric JSON arrays and packed IEEE binary16 or binary32 BLOBs in either byte order. Uses SQLite's internal JSON routines and FP16 headers. |
 | [RegexpMatches][regexpmatches] | `regexp_matches()` and `regexpi_matches()` return successive non-overlapping matches as a JSON array. The module uses SQLite's JSON internals and the stock `ext/misc/regexp.c` compiler in the same translation unit. |
 
