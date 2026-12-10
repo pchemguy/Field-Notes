@@ -18,7 +18,7 @@ Three parts of the build connect the extension sources to each new database conn
 
 Two Tcl utilities prepare the selected extension sources.
 
-- `patch_sqlite_misc_autoext.tcl` converts loadable-extension entry points into core-callable initializers, preserves non-core loadable-extension wrappers, avoids symbol collisions with shell-integrated copies, and generates the aggregate `sqlite3ExtraAutoExtInit()` dispatcher.
+- `patch_sqlite_misc_autoext.tcl` converts loadable-extension entry points into core-callable initializers, preserves non-core loadable-extension wrappers, avoids symbol collisions with shell-integrated copies, and generates the aggregate `sqlite3ExtraAutoExtInit()` dispatcher. It also defines `SQLITE_AUTOEXT_LIST` so later sources in the amalgamation can report which extensions the build selected.
 - `bundle_extra_src.tcl` recursively expands local header and C-source dependencies so each extra source is self-contained when appended to the amalgamation.
 
 The maintained MSVC batch script obtains SQLite, builds or reuses ZLIB, stages ICU from an active Conda environment, and prepares both stock and project extensions. It builds from a separate directory and collects the executable, libraries, headers and runtime DLLs. The [Windows/MSVC build guide][build-guide] covers the prerequisites and presets. The [Linux/GCC harness][gcc-guide] uses the same Tcl tools. For a worked extension with SQL and C API tests, see [SQLiteExtensionTemplate][template].
@@ -171,7 +171,7 @@ This is relevant because `SQLITE_CORE` is defined while building the SQLite libr
 
 ### Dispatcher generation
 
-After processing the requested modules, the script generates `misc_ext_init.c`.
+After processing the requested modules, the script generates `misc_ext_init.c` in three blocks. The first declares the initializers, the second calls them, and the third makes their names available to later C code.
 
 For each selected module it emits a guarded forward declaration. Here is the declaration for CSV.
 
@@ -203,11 +203,36 @@ The generated guards follow the `SQLITE_ENABLE_<NAME>` convention. For a dynamic
 
 This allows the same prepared source set to be used with different build-time module selections. Omitting `SQLITE_ENABLE_CSV` skips its registration even when `csv.c` was appended to the amalgamation. With both guards defined, CSV runs first. If it returns an error, the dispatcher skips Series and returns that error to SQLite's connection-opening code.
 
+The third block uses the same guards as the calls. For CSV and Series, the patcher generates the following C.
+
+```c
+#ifdef SQLITE_ENABLE_CSV
+# define SQLITE_AUTOEXT_ITEM_CSV "\"csv\","
+#else
+# define SQLITE_AUTOEXT_ITEM_CSV ""
+#endif
+#ifdef SQLITE_ENABLE_SERIES
+# define SQLITE_AUTOEXT_ITEM_SERIES "\"series\","
+#else
+# define SQLITE_AUTOEXT_ITEM_SERIES ""
+#endif
+
+#define SQLITE_AUTOEXT_LIST \
+    SQLITE_AUTOEXT_ITEM_CSV \
+    SQLITE_AUTOEXT_ITEM_SERIES
+```
+
+With both guards defined, the compiler concatenates the adjacent string literals into the text `"csv","series",`. Each entry includes its own comma. The consumer supplies the array brackets, so it can append more entries first. If neither guard is defined, the concatenated string is empty.
+
+The guards use `#ifdef`. Defining `SQLITE_ENABLE_CSV=0` still selects both the initializer and the name. Leave the macro undefined to omit both. The list records build selections even if an initializer later fails or the dispatcher stops before reaching it.
+
 ### Idempotence
 
 The patching operation is intended to be idempotent. On a second pass the patcher recognizes the converted initializer, conditional header block and collision alias. It reuses the existing wrapper.
 
-The dispatcher also supports successive calls on different groups of files. The patcher reads the forward declarations in the existing `misc_ext_init.c`, merges registrations by initializer name and writes the declarations and calls in sorted order. A second pass for Series therefore retains a prior CSV registration. Repeating either pass gives the same dispatcher contents. When changing the module selection between configurations, use a fresh staging tree so the new selection starts with an empty registry. [Patcher implementation][patcher]
+Successive runs can process different groups of files. The patcher reads each forward declaration together with its original guard from `misc_ext_init.c`. This matters for names containing digits. For example, `sqlite3Json2TextInit` alone cannot tell the patcher whether the guard was `SQLITE_ENABLE_JSON2_TEXT` or `SQLITE_ENABLE_JSON2TEXT`.
+
+The patcher merges entries by initializer name and regenerates all three blocks in the same sorted order. Adding Series on a second pass retains the CSV entry. Repeating either pass gives the same dispatcher contents. To remove registrations between configurations, start with a clean staging tree. [Patcher implementation][patcher]
 
 ### Usage
 
@@ -298,18 +323,34 @@ For the modules I currently integrate, the order is significant.
 1. Run NMake's `.target_source` target from the build directory. Copy the selected `ext/misc` files into `tsrc` with SQLite's `tool/cp.tcl`. Stage any local headers and helper sources under the names used by their include directives.
 2. Run `patch_sqlite_misc_autoext.tcl` on the staged extension entry points. This must happen while the original header prologues are still available to the patcher.
 3. Run `bundle_extra_src.tcl` on the staged sources to inline their local dependencies.
-4. Add the prepared module sources and the generated `misc_ext_init.c` to `EXTRA_SRC`. Define `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` and the matching `SQLITE_ENABLE_*` guards in `OPT_XTRA`.
-5. Run enabled project hooks against the same staging directory and dispatcher, then pass the complete `EXTRA_SRC` list to NMake.
+4. If the stock stage is enabled, append its prepared sources to `EXTRA_SRC` followed by `misc_ext_init.c`. Set `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` and the selected stock guards in `OPT_XTRA`.
+5. Run the enabled project hooks in the same staging directory. They update the dispatcher and append their own sources. If only project extensions are selected, prepend the generated dispatcher to those sources and set `SQLITE_EXTRA_AUTOEXT` before invoking NMake.
 
-The order of files in `EXTRA_SRC` controls which C definitions a later file can see. For example, `regexpmatches.c` uses the compiler and internal types from the stock `regexp.c`. The stock source must precede it in `sqlite3.c`. Both modules register their own SQL functions. The dispatcher can precede a project extension in the file list because it uses forward declarations. [RegexpMatches integration][regexp-integration]
+The order of files in `EXTRA_SRC` controls which definitions each source can see. Two dependencies illustrate why order matters.
+
+- `regexpmatches.c` uses the compiler and internal types from the stock `regexp.c`, so `regexp.c` must come first. Both modules register their own SQL functions. [RegexpMatches integration][regexp-integration]
+- `infoschema.c` reads `SQLITE_AUTOEXT_LIST` at compile time. For the `autoexts` view to exist, `misc_ext_init.c` must precede `infoschema.c`. The dispatcher's forward declarations let it call initializers defined later. Reversing those files can leave `isa()` and the other views working while silently omitting `autoexts`.
 
 ### Adding a project extension
 
-On Windows, the stock stage (`SQLITE_EXTRA=1`) adds `misc_ext_init.c` to `EXTRA_SRC` and sets `SQLITE_EXTRA_AUTOEXT`. With `USE_EXTRAS=1`, the driver calls each sibling `sqlite_ext_*` hook with no arguments. Each enabled hook stages its inputs, runs the Tcl helpers, and appends its sources and definitions to the caller's `EXTRA_SRC` and `OPT_XTRA`. In a project-only build, the driver adds the dispatcher after the hooks if they selected any sources. For that configuration, set `SQLITE_ENABLE_REGEXPMATCHES=0` because RegexpMatches needs the stock `regexp.c`. [MSVC project hooks][hooks]
+On Windows, `USE_EXTRAS=1` tells the driver to call each sibling `sqlite_ext_*` hook with no arguments. Each enabled hook stages its inputs, runs the Tcl helpers and extends the caller's `EXTRA_SRC` and `OPT_XTRA`. For a project-only build (`SQLITE_EXTRA=0`), also set `SQLITE_ENABLE_REGEXPMATCHES=0` because RegexpMatches needs the stock `regexp.c`. [MSVC project hooks][hooks]
 
-On Linux, the GCC driver sources sibling `sqlite_ext_*.sh` hooks in filename order after selecting the stock modules. Each hook checks its prerequisites and registers source files and any SQL checks. When at least one source is selected, the driver lists `misc_ext_init.c` last in `EXTRA_SRC` and runs the Tcl helpers on the staged modules as one group. [GCC project hooks][gcc-hooks]
+On Linux, the GCC driver sources sibling `sqlite_ext_*.sh` hooks in filename order after selecting the stock modules. Each hook checks its prerequisites and registers sources and SQL checks. The driver runs the Tcl helpers on the staged modules as one group. It places `misc_ext_init.c` between the stock and project sources in `EXTRA_SRC`, or first when only project sources are selected. [GCC project hooks][gcc-hooks]
 
 InfoSchema illustrates a hook for an extension that already supplies a core initializer. The MSVC hook stages `infoschema.c` and adds `SQLITE_ENABLE_INFOSCHEMA`. The generated dispatcher calls `sqlite3InfoschemaInit(db)`, which registers the `isa()` activation function. With default settings, initialization also attaches a private in-memory database named `information_schema` and creates its public views. On that connection, `SELECT * FROM information_schema.functions` lists the registered SQL functions. [InfoSchema hook][infoschema-hook] · [InfoSchema implementation][infoschema-src]
+
+Since version 0.6.0, InfoSchema also uses the generated list. Suppose I add InfoSchema to the CSV and Series example. Of the [eight supported SQLite built-ins][registry], I enable only FTS5. The dispatcher now supplies `"csv","infoschema","series",`. In `infoschema.c`, `IS_AUTOEXT_JSON` appends `"fts5",` and encloses the result in brackets. SQLite accepts the trailing comma in this JSON5 array. With default names the resulting view is equivalent to the following SQL.
+
+```sql
+CREATE VIEW information_schema.autoexts AS
+SELECT DISTINCT value AS name
+FROM json_each('["csv","infoschema","series","fts5",]')
+ORDER BY name;
+```
+
+The rows are `csv`, `fts5`, `infoschema` and `series`. SQLite initializes FTS5 itself. The dispatcher makes no extra call for it. Loading another extension at runtime leaves the list unchanged. [Registry construction in InfoSchema][registry-example]
+
+When upgrading, check the cached `out\cache\SQLiteInfoSchema\src\infoschema.c` and regenerate `misc_ext_init.c` with the matching patcher in a clean staging tree. An older generator that supplied a complete array can produce malformed JSON with the current consumer. [Build compatibility][registry-build]
 
 SQLiteExtensionTemplate's Alphabet hook stages an extension whose initializer registers `alpha_string()` and the `letters` and `digits` virtual tables. Its CTD hook adds plain C routines for direct tests. The template's single `sqlite_msbuild_extra.bat` preset exposes both C test APIs with the stock stage disabled. Its full-suite build also enables the stock stage. Both configurations register Alphabet for [use from Python](#use-custom-sqlite-in-a-conda-environment) and support [direct C API tests](#test-the-c-api-with-cffi-and-pytest). [Alphabet hook][alphabet-hook] · [CTD hook][ctd-hook] · [Full-suite build instructions][template-build]
 
@@ -321,8 +362,16 @@ The maintained `sqlite_msbuild.bat` demonstrates the complete integration in a W
 2. Download or reuse the SQLite source snapshot in `out\cache` and extract it into `out\sqlite`. When ZLIB is enabled, the harness builds or reuses it under `out\sqlite\compat\zlib`. The stock stage enables ZLIB for modules such as SQLAR. SQLite links `zlib.lib` statically by default. The collector also copies `zlib1.dll` if present.
 3. When ICU is enabled, stage its headers, import libraries and runtime DLLs from an active Conda installation matching the target architecture. The MSVC harness uses that installation as its ICU provider.
 4. Generate `tsrc`, select the stock modules and their compile definitions, and run the patcher and bundler. Run the project hooks after the stock stage. Both use SQLite's generated Jim Tcl interpreter.
-5. Build the initial `sqlite3.def` and its prerequisite static library in `out\build`. The harness rebuilds the export definition from `dumpbin /linkermember:2 libsqlite3.lib`, then invokes NMake with the assembled sources and requested target. It regenerates the DLL import library with `lib.exe` for the target architecture. [Exports and import library][exports]
+5. Build the initial `sqlite3.def` and its prerequisite static library in `out\build`. The harness passes the output of `dumpbin /linkermember:2 libsqlite3.lib` to [`generate_exports.tcl`][export-tool]. If the generated list lacks `sqlite3_open`, the build stops. Otherwise the driver replaces `sqlite3.def`, runs NMake for the requested target and regenerates the DLL import library with `lib.exe` for the target architecture. [Exports and import library][exports]
 6. Collect the shell, SQLite DLL and available runtime DLLs in `out\bin`, the generated headers in `out\include`, `sqlite3.def` and the import library `sqlite3.lib` in `out\lib\import`, and the static library `libsqlite3.lib` in `out\lib\static`. Collection is best effort. Check that the files your client uses are present and current. [Packaged artifacts][artifacts]
+
+The two stages produce the following source order when at least one extension is selected.
+
+| MSVC configuration | `SQLITE_EXTRA` | `USE_EXTRAS` | Order in `EXTRA_SRC` |
+| --- | ---: | ---: | --- |
+| Stock only | 1 | 0 | Stock sources, `misc_ext_init.c` |
+| Project only | 0 | 1 | `misc_ext_init.c`, project sources |
+| Combined | 1 | 1 | Stock sources, `misc_ext_init.c`, project sources |
 
 The following four-module example shows how the build variables fit together inside the harness. It uses the harness's existing paths after `.target_source` has run. The production script specifies the full stock list, checks each helper's exit status and runs the project hooks before the final NMake build.
 
@@ -359,27 +408,53 @@ The full script also configures ordinary SQLite facilities independently of the 
 
 Run these commands from `SQLite-ICU-MinGW\Current\MSVC` in `cmd.exe` with an active Conda environment containing ICU for the target architecture. Use a separate build base for each architecture or configuration. Choose a path without spaces or `!` because the upstream NMake rules use unquoted paths and the batch driver uses delayed expansion. The full preset selects every bundled project hook. Use `sqlite_msbuild.bat` directly for a custom selection. [MSVC presets][presets]
 
+> [!WARNING]
+> The [full MSVC launcher][full-launcher] sets `SQLITE_ENABLE_ENVIRON=1`, overriding an inherited `0`. This enables SQLite binary path reporting and lets stored SQL read process variables, which may contain credentials, even with `trusted_schema=OFF`. To omit both features, set `SQLITE_ENABLE_ENVIRON=0` and call `sqlite_msbuild.bat` directly with the desired build switches. [Access implications][environment]
+
+The checks assume default InfoSchema activation and naming. The first three commands clear startup overrides in the current test prompt.
+
 ```cmd
-cmd /d /c sqlite_msbuild_bare_icu_ext_extra.bat
+set "SQLITE_OMIT_INFOSCHEMA_AUTOACTIVATE="
+set "SQLITE_INFOSCHEMA_NAME="
+set "SQLITE_INFOSCHEMA_SUFFIX="
+cmd /d /c sqlite_msbuild_bare_icu_ext_extra.bat && ^
 out\bin\sqlite3.exe -batch -init NUL -list -noheader :memory: ^
-  "SELECT sqlite_compileoption_used('EXTRA_AUTOEXT') AS dispatcher;" ^
+  "SELECT sqlite_compileoption_used('EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit') AS dispatcher;" ^
+  "SELECT name FROM information_schema.autoexts WHERE name IN ('icuex','infoschema','pblob','regexpmatches') ORDER BY name;" ^
   "SELECT name, narg FROM information_schema.functions WHERE builtin = 1 AND name = 'abs' AND narg = 1;" ^
   "SELECT str_casefold('ABC'), length(pblob_pack('[1,2]', '<f4')), regexp_matches('[0-9]+', 'a12b3');"
 ```
 
-The full build prints these rows on a fresh connection.
+The shell should print these rows on a fresh connection.
 
 ```text
 1
+icuex
+infoschema
+pblob
+regexpmatches
 abs|1
 abc|12|["12","3"]
 ```
 
-The first row confirms that SQLite was compiled with the dispatcher option. The second exercises InfoSchema by looking up the built-in one-argument `abs` function. The last row exercises ICUex, PackedBlob and RegexpMatches. The `12` counts eight bytes for two binary32 elements and four bytes for the PackedBlob trailer. [MSVC registration checks][registration]
+The first row checks the exact dispatcher name. The next four rows verify that the compiled list includes every project extension in the full preset. If the first query returns `1` but the second reports `no such table: information_schema.autoexts`, check the source order and the cached InfoSchema version.
 
-The default shell embeds SQLite and registers some stock modules itself. To verify the packaged DLL, run the queries through an application that loads it. For an x86 build, inspect `dumpbin /exports out\bin\sqlite3.dll` for the public name `sqlite3_open` and link and run an x86 client against `out\lib\import\sqlite3.lib`. The harness's export filter can skip the decorated symbol `_sqlite3_open`. [Exports and import library][exports]
+The remaining queries exercise the extensions on the open connection. InfoSchema reports the one-argument built-in `abs`. The final row exercises ICUex, PackedBlob and RegexpMatches. The `12` counts eight bytes for two binary32 elements and four bytes for the PackedBlob trailer. [MSVC registration checks][registration]
 
-To exercise the two stock initializers in the dispatcher example, run the following statements on the same connection. The CSV module supplies the columns `c0` and `c1`. The Series module supplies the two values used in the join.
+To check the full launcher's optional features without displaying environment values, open `out\bin\sqlite3.exe :memory:` and run the following query. Expect `1` and the path of the binary containing SQLite.
+
+```sql
+SELECT EXISTS (
+    SELECT 1 FROM pragma_module_list WHERE name = 'infoschema_environ'
+) AS has_environ,
+infoschema_sqlite_path() AS sqlite_path;
+```
+
+The default shell embeds SQLite and registers some stock modules itself. Its path normally identifies `sqlite3.exe`. To verify the packaged DLL, run the queries through a client that loads it.
+
+The [export generator][export-tool] normalizes both `_sqlite3_open` and `sqlite3_open` to `sqlite3_open`. It also accepts names matching `sqlite3[0-9A-Za-z]+Init`, including `sqlite3ExtraAutoExtInit`. Use the SQL checks above to verify registration separately from DLL exports. On x86 and x64, inspect `dumpbin /exports out\bin\sqlite3.dll` for the expected names, then link and run a matching client with `out\lib\import\sqlite3.lib` and the packaged DLL. [Exports and import library][exports]
+
+To exercise the CSV and Series modules in the dispatcher example, run the following statements on the same connection. CSV supplies the columns `c0` and `c1`. Series supplies the two values used in the join.
 
 ```sql
 CREATE VIRTUAL TABLE temp.sample USING csv(data='alpha,42');
@@ -399,6 +474,8 @@ ORDER BY value;
 
 InfoSchema marks its helper modules with `SQLITE_VTAB_INNOCUOUS`. With `PRAGMA trusted_schema=OFF`, the public view `information_schema.functions` can still read its `infoschema_functions` helper, so the `abs` query above still returns `abs|1`. [InfoSchema implementation][infoschema-src]
 
+The `autoexts` view reads a constant JSON5 array through SQLite's `json_each()`, which is usable with schema trust off. There is no `infoschema_autoexts` module. Check the view in `information_schema.sqlite_schema` or query it directly.
+
 In the template build, Alphabet marks `digits` and `letters` with `SQLITE_VTAB_INNOCUOUS`. Run its view example on a fresh in-memory connection. The query returns `F` with trust off. [Alphabet view test][alphabet-view]
 
 ```sql
@@ -416,6 +493,18 @@ Conda Python's `sqlite3` normally loads the environment's SQLite shared library.
 
 In a fresh Python process, open `db = sqlite3.connect(":memory:")` and query a feature specific to your build. For the full harness, `db.execute("SELECT str_casefold('ABC')").fetchone()` should return `('abc',)`. For the [Alphabet template][template-sql], `SELECT alpha_string('en', 0, 3)` should return `ABC`.
 
+For a build made with the full MSVC launcher, you can also ask SQLite which binary serves the Python connection.
+
+```python
+import sqlite3
+from contextlib import closing
+
+with closing(sqlite3.connect(":memory:")) as db:
+    print(db.execute("SELECT infoschema_sqlite_path()").fetchone()[0])
+```
+
+Compare the result with the DLL path reported by `tool\sqlite3_dll_path.py`. The function identifies the host SQLite binary even when InfoSchema is loaded separately. The GCC hook leaves this feature off by default. [SQLite binary path][sqlite-path]
+
 ## Test the C API with CFFI and pytest
 
 [SQLiteExtensionTemplate][template-cffi] uses `USE_TEST=1` to export selected Alphabet and CTD functions from `sqlite3.dll`. In CFFI's **out-of-line API mode**, the builder compiles a Python binding against the component headers and links it to the DLL via `sqlite3.lib`. In **ABI mode**, `ffi.dlopen()` opens the library at runtime without a compiler checking the supplied declarations against those headers.
@@ -429,7 +518,7 @@ Pytest fixtures supply the compiled binding's `ffi` and `lib` objects, so tests 
 | [SQLite-ICU-MinGW / Current][current] | The [Windows/MSVC][msvc] and [Linux/GCC][gcc] harnesses build SQLite with stock `ext/misc` modules and discover project extensions through sibling hooks. |
 | [SQLiteExtensionTemplate][template] | A worked extension and test project. Alphabet registers `alpha_string()` and the `letters` and `digits` virtual tables. Its pytest suites exercise SQL through Python's `sqlite3` and call Alphabet and CTD C routines through CFFI. |
 | [ICUex][icuex] | Adds the `UTF_CI` and `UTF_CI_AI` collations, `str_casefold()` and `str_normalize()`. Uses public SQLite and ICU APIs and supports both built-in and loadable builds. |
-| [InfoSchema][infoschema] | Exposes read-only views in `information_schema` by default. `functions` lists registered SQL functions, `tables` inventories ordinary, virtual, and shadow tables in `main`, including those with SQLite-generated names, and `stats` reports database and connection measurements. |
+| [InfoSchema][infoschema] | Exposes connection and database metadata through read-only views in `information_schema`. `functions` lists SQL functions, `tables` includes ordinary, virtual and shadow tables in `main`, and `stats` reports database and connection measurements. `autoexts` lists compiled extensions in dispatcher builds. Optional environment access adds `environ`, `infoschema_sqlite_path()` and the `sqlite_path` measurement in `stats`. |
 | [PackedBlob][pblob] | `pblob_pack()` and `pblob_unpack()` convert between one-dimensional numeric JSON arrays and packed IEEE binary16 or binary32 BLOBs in either byte order. Uses SQLite's internal JSON routines and FP16 headers. |
 | [RegexpMatches][regexpmatches] | `regexp_matches()` and `regexpi_matches()` return successive non-overlapping matches as a JSON array. The module uses SQLite's JSON internals and the stock `ext/misc/regexp.c` compiler in the same translation unit. |
 
@@ -438,6 +527,7 @@ Pytest fixtures supply the compiled binding's `ffi` and `lib` objects, so tests 
 - [`sqlite_msbuild.bat`][build-script]
 - [`patch_sqlite_misc_autoext.tcl`][patcher]
 - [`bundle_extra_src.tcl`][bundler]
+- [`generate_exports.tcl`][export-tool]
 
 [current]: https://github.com/pchemguy/SQLite-ICU-MinGW/tree/master/Current/
 [msvc]: https://github.com/pchemguy/SQLite-ICU-MinGW/tree/master/Current/MSVC
@@ -459,6 +549,13 @@ Pytest fixtures supply the compiled binding's `ffi` and `lib` objects, so tests 
 [build-script]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/sqlite_msbuild.bat
 [patcher]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/patch_sqlite_misc_autoext.tcl
 [bundler]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/bundle_extra_src.tcl
+[export-tool]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/generate_exports.tcl
+[full-launcher]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/sqlite_msbuild_bare_icu_ext_extra.bat
+[registry-example]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#extension-architecture
+[registry]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#autoexts-optional
+[registry-build]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#bundled-sqlite-core
+[environment]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#enabling-process-environment-access
+[sqlite-path]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#sqlite-binary-path
 [hooks]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#project-extension-hooks
 [alphabet-hook]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/sqlite_ext_alphabet.bat
 [alphabet-view]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/alphabet/tests/test_virtual_tables.py
