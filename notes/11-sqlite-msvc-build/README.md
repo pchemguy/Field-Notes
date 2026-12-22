@@ -277,7 +277,7 @@ Series illustrates the overlap. The core dispatcher calls `sqlite3SeriesInit(db)
 
 ### Repeating the patch
 
-Running the generic patcher again on the same staged inputs before bundling leaves the dispatcher unchanged. The patcher recognizes the converted initializer, conditional header block and collision alias. It reuses the existing wrapper.
+Rerunning the patcher on the same staged inputs before bundling regenerates `misc_ext_init.c` with identical contents. The patcher recognizes the converted initializer, conditional header block and collision alias. It reuses the existing wrapper.
 
 Successive runs can process different groups of files. The patcher reads each forward declaration together with its original guard from `misc_ext_init.c`. This matters for names containing digits. For example, `sqlite3Json2TextInit` alone cannot tell the patcher whether the guard was `SQLITE_ENABLE_JSON2_TEXT` or `SQLITE_ENABLE_JSON2TEXT`.
 
@@ -326,9 +326,9 @@ The patcher can warn about a missing file or an unrecognized initializer, skip t
 To include an ordinary extension in `sqlite3.c`, put `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat` and enable `USE_EXTRAS=1`. Follow the [MSVC hook conventions][hook-contract] and the [InfoSchema hook][hook-example] for staging and build settings. InfoSchema already has a core initializer. For a loadable entry point, first [check whether the patcher can convert its signature](#which-entry-points-can-be-converted).
 
 1. Copy the source and its local dependencies into `%TSRC%`. Change to that directory and run the patcher on the entry-point file.
-2. Inspect the definition in the patched file and the corresponding guard and call in `misc_ext_init.c`. Run the bundler on the source to expand local includes.
+2. [Inspect the definition](#checks-before-adopting-a-module) in the patched file and the corresponding guard and call in `misc_ext_init.c`. Run the bundler on the source to expand local includes.
 3. Append the compiler definition for the guard to `OPT_XTRA` and the prepared C file’s path to `EXTRA_SRC`. For CSV, the definition is `-DSQLITE_ENABLE_CSV`. Preserve earlier hooks' contributions and leave the updated variables in the driver's environment. The driver [places the dispatcher](#combined-source-preparation-sequence).
-4. Build from a clean base and run the [adoption checks](#checks-before-adopting-a-module) with a [plain library client](#building-a-client-for-the-packaged-libraries).
+4. Build from a clean base. On a fresh connection, use the [plain library client](#building-a-client-for-the-packaged-libraries) to call a function or query a virtual table supplied by your extension.
 
 ## 4. Bundling and source order
 
@@ -397,7 +397,7 @@ Expansion takes place at every include site. If two headers include a common hea
 
 The script preserves bytes outside the replaced directives, including mixed line endings and the final-newline state. Lines inserted at an include site use that directive's line ending.
 
-Only files whose contents change are rewritten. The bundler validates the complete graph up front. The [shared file helper][file-utils] stages each replacement independently, including the dispatcher written by the patcher. It reserves a numbered temporary sibling with exclusive creation, so it works with a bootstrap Jim that lacks `pid`. The writer closes the temporary file before installing it.
+The bundler validates the complete graph up front and rewrites only files whose contents change. The [shared file helper][file-utils] stages each replacement independently, including the dispatcher written by the patcher. It reserves a numbered temporary sibling with exclusive creation, so it works with a bootstrap Jim that lacks `pid`. The writer closes the temporary file before installing it.
 
 Under Jim Tcl on Windows, the writer first moves the original to a backup. A successful installation removes the backup. If installation fails, the writer tries to restore the original. If restoration also fails, recover the backup at the reported path before retrying. Other supported environments use a forced rename of the staged file.
 
@@ -686,7 +686,7 @@ In this configuration, `EXTRA_SRC` contains only `misc_ext_init.c`. For a scalar
 
 Use a clean build base and a fresh developer prompt with matching ICU. Keep the default stock stage and all four ordinary project hooks enabled. Clear the three InfoSchema startup overrides as in the [full Windows build](#full-windows-build). Run `set "SQLITE_ENABLE_VEC1=0"` followed by `sqlite_msbuild.bat` directly. The full launcher would re-enable Vec1.
 
-After a successful build, start `out\bin\sqlite3.exe -init NUL -list -noheader :memory:` in the same prompt. Use the same five-name filter as the full build so an unintended Vec1 registration will be visible.
+After a successful build, start `out\bin\sqlite3.exe -init NUL -list -noheader :memory:` in the same prompt. Use the same five-name filter as the full build. A fifth row for `vec1` means the build selected Vec1.
 
 ```sql
 SELECT name FROM information_schema.autoexts
