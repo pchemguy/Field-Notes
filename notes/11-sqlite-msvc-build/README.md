@@ -17,7 +17,7 @@ SQLite has two mechanisms for initializing extensions automatically on every new
 
 The hook first shipped in SQLite 3.44.0. At build time, the harness sets `SQLITE_EXTRA_AUTOEXT` to `sqlite3ExtraAutoExtInit`. At runtime, SQLite passes each new connection to this generated dispatcher, which calls the selected extensions' initializers.
 
-To turn selected loadable extensions from SQLite's [`ext/misc/`](https://github.com/sqlite/sqlite/tree/4f2185f595b57b2c003b2420b8bd225ea8905c81/ext/misc) directory into auto-extensions, the harness adapts the entry point in a staged copy of each module. It adds those copies to the amalgamation through the `EXTRA_SRC` option in SQLite's stock `Makefile.msc`. The application can use these extensions as soon as `sqlite3_open()` succeeds, without loading an extension DLL or calling `sqlite3_auto_extension()`.
+To turn selected loadable extensions from SQLite's [`ext/misc/`](https://github.com/sqlite/sqlite/tree/4f2185f595b57b2c003b2420b8bd225ea8905c81/ext/misc) directory into auto-extensions, the harness adapts the entry point in a staged copy of each module. It adds those copies to the amalgamation through the `EXTRA_SRC` option in SQLite's stock `Makefile.msc`. The application can use these extensions as soon as `sqlite3_open()` succeeds, without loading an extension DLL or calling `sqlite3_auto_extension()`. I use [SQLite's CSV extension][csv-source] to show how to adapt the entry point and verify automatic registration.
 
 ### Following CSV from source to a working query
 
