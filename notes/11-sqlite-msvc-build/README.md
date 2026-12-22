@@ -13,7 +13,9 @@ SQLite has two mechanisms for initializing extensions automatically on every new
 1. **The built-in list.** SQLite originally used [`sqlite3BuiltinExtensions[]`][builtins] for its own extensions. ICU and FTS5, for example, can be built as loadable modules or as part of SQLite. When built in, their initializers appear in this list.
 2. **The public API.** An application or extension calls [`sqlite3_auto_extension(X)`][auto-api] to add the entry point `X` to a separate list. SQLite [invokes these callbacks][open-sequence] on each subsequent connection after the built-in initializers succeed.
 
-**This field note and the [MSVC build harness][harness] use the built-in list.** SQLite 3.44.0 [introduced the `SQLITE_EXTRA_AUTOEXT` hook](https://github.com/sqlite/sqlite/commit/95484726f607b332a46fa25fe8c46103141becb6), which lets a custom build add an initializer to that list without modifying SQLite's core sources. At build time, the harness sets `SQLITE_EXTRA_AUTOEXT` to `sqlite3ExtraAutoExtInit`. At runtime, SQLite passes each new connection to this generated dispatcher, which calls the selected extensions' initializers.
+**This field note and the [MSVC build harness][harness] use the built-in list.** The [SQLite forum discussion](https://sqlite.org/forum/info/00829394c74a670f) explains why a custom build might need an alternative to calling `sqlite3_auto_extension()` in each host application. [Stephan Beal's Fossil check-in](https://sqlite.org/src/info/423e77277a61d7fe) introduced `SQLITE_EXTRA_AUTOEXT` so the build could supply a “builtin auto-extension” without modifying SQLite's core sources.
+
+The hook first shipped in SQLite 3.44.0. At build time, the harness sets `SQLITE_EXTRA_AUTOEXT` to `sqlite3ExtraAutoExtInit`. At runtime, SQLite passes each new connection to this generated dispatcher, which calls the selected extensions' initializers.
 
 To turn SQLite's loadable CSV extension into an auto-extension, the harness adapts the entry point in a staged copy of [`ext/misc/csv.c`][csv-source]. It adds that copy to the amalgamation through the `EXTRA_SRC` option in SQLite's stock `Makefile.msc`. The application can use `csv` as soon as `sqlite3_open()` succeeds, without loading an extension DLL or calling `sqlite3_auto_extension()`. Series shows why I verify the result in a library client. Vec1 shows how the same dispatcher can register code compiled separately for scalar and AVX2 execution.
 
@@ -88,6 +90,8 @@ SQLite runs the built-in initializers first. If they all succeed, `openDatabase(
 | After `sqlite3_reset_auto_extension()` | The dispatcher still runs on the next connection. | The runtime list is empty until another registration. |
 
 The public API declares its argument as a generic function pointer. SQLite invokes it with three arguments. Casting the one-argument dispatcher to that pointer type would leave the signatures incompatible. [Public API contract][auto-api] · [Runtime list and invocation][runtime-list]
+
+The [`SQLITE_EXTRA_INIT` hook][main-c] runs once per [library initialization cycle](https://sqlite.org/c3ref/initialize.html), while `SQLITE_EXTRA_AUTOEXT` runs once per new connection. The library initializer can call `sqlite3_auto_extension(X)` to add `X` to the runtime list, which `sqlite3_reset_auto_extension()` clears.
 
 For ordinary amalgamated extensions, using the built-in list reduces the required customization to preparation of the extension sources themselves. The remainder of the integration can be controlled through the build command line.
 
