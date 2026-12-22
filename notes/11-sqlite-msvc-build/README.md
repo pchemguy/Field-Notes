@@ -401,7 +401,7 @@ Two extensions need definitions from earlier files in the amalgamation. The link
 
 - `regexpmatches.c` reuses the regular-expression compiler and internal types in the stock module `regexp.c`, so `regexp.c` must come first. Both modules register their own SQL functions. [RegexpMatches integration][regexp-integration]
 - `infoschema.c` reads `SQLITE_AUTOEXT_LIST` at compile time. For the `autoexts` view to exist, `misc_ext_init.c` must precede `infoschema.c`. The dispatcher's forward declarations let it call initializers defined later. Reversing those files can leave `isa()` and the other views working while silently omitting `autoexts`.
-- `vec1.c` is compiled separately. The declaration of `sqlite3Vec1Init` lets the dispatcher call an external definition supplied at link time. The separate compiler invocation still needs the generated `sqlite3.h`.
+- Under `SQLITE_ENABLE_VEC1`, `misc_ext_init.c` declares `sqlite3Vec1Init` for the dispatcher. Compiling `vec1.c` separately still requires the generated `sqlite3.h`.
 
 ### How the drivers discover hooks
 
@@ -955,7 +955,7 @@ with closing(sqlite3.connect(":memory:")) as db:
         print("Neither probe function is available.")
 ```
 
-Both full builds should print `('abc',)` first. The full MSVC launcher also enables path reporting. Compare the second line with the DLL path from `tool\sqlite3_dll_path.py`. If that line is missing, check the loaded DLL and its [InfoSchema configuration](#checking-environment-access-and-binary-path-reporting). The default GCC full build prints only the first line because the GCC InfoSchema hook leaves path reporting off.
+With either full preset, the script should print `('abc',)`. If that value is missing, check ICUex. The full MSVC launcher also enables path reporting. Compare the path returned by `infoschema_sqlite_path()` with the DLL path reported by `tool\sqlite3_dll_path.py`. If the path result is missing, check the loaded DLL and its [InfoSchema configuration](#checking-environment-access-and-binary-path-reporting). The default GCC full build prints only the ICUex result because its InfoSchema hook leaves path reporting off.
 
 The path function identifies the host SQLite binary even when InfoSchema is loaded separately. A relative path reflects the loader's spelling. Python prints `None` if the function returns SQL `NULL` because image metadata is unavailable. [SQLite binary path][sqlite-path]
 
