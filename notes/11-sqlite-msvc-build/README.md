@@ -47,7 +47,7 @@ The examples use the [MSVC harness at `19c6732`][harness]. Use a separate clean 
 
 | Configuration | Where to start | What to verify |
 | --- | --- | --- |
-| Full build | [Full Windows build](#full-windows-build) with matching ICU | Check the five project names and [15 stock names](#checking-the-stock-selection). Exercise [CSV and Series](#checking-stock-modules-in-a-library-connection) and the [live Vec1 interfaces](#verifying-vec1). |
+| Full build | [Full Windows build](#full-windows-build) with matching ICU | Check the [16 stock extensions](#checking-the-stock-selection), including Vec1, and the four project extensions. Exercise [CSV and Series](#checking-stock-modules-in-a-library-connection) and the [live Vec1 interfaces](#verifying-vec1). |
 | Vec1 only, dual | [Direct driver](#a-vec1-only-build-on-windows) with `VEC1_AVX2=1` on x86 or x64 | Check for two Vec1 objects and [run the calculation](#calculation-and-runtime-selection-with-vec1-enabled). The host determines which implementation runs. |
 | Vec1 only, scalar | [Direct driver](#a-vec1-only-build-on-windows) with `VEC1_AVX2=0` | Expect one scalar object, scalar execution and no [AVX2 bridge](#windows-archive-and-dll-symbols). |
 | All harness extensions disabled | [Negative control](#all-harness-extensions-disabled) with the Vec1-only switches and `SQLITE_ENABLE_VEC1=0` | Expect [both interface lookups](#interface-lookups-for-every-configuration) to return no rows and [both symbol checks](#windows-archive-and-dll-symbols) to find no Vec1 initializer. |
@@ -294,7 +294,7 @@ The patcher merges entries by initializer name and regenerates all three blocks 
 
 ### Patching CSV and Series in isolation
 
-To reproduce just CSV and Series in the [generated dispatcher](#dispatcher-generation), run the patcher with bare filenames in a disposable `tsrc` directory. The patcher writes `misc_ext_init.c` there. Rerunning the pair in a populated stock directory would retain the other 13 entries.
+To reproduce just CSV and Series in the [generated dispatcher](#dispatcher-generation), run the patcher with bare filenames in a disposable `tsrc` directory. The patcher writes `misc_ext_init.c` there. If the dispatcher already lists all 15 selected `ext/misc` modules, rerunning the pair retains the other 13 entries.
 
 From the directory containing `sqlite_msbuild.bat`, use CMD after the harness has extracted SQLite and built `out\build\jimsh0.exe`. Use a fresh `out\pair` directory. If that name is already in use, choose a new one. Review the [build precautions](#before-running-the-driver) before running a build to prepare these files.
 
@@ -418,8 +418,8 @@ The bundler sends tracing to stderr by default. Set `BUNDLE_EXTRA_SRC_TRACE=0` t
 
 Even when both extension groups are off, a normal MSVC build requests `.target_source`. The [diagnostic targets][msvc-diagnostics] `env`, `tcl-test` and `tcl-env` exit before source preparation. Two group switches control the extension stages. See the [configuration matrix](#which-files-go-where) for the final inputs.
 
-1. **Stock modules (`SQLITE_EXTRA=1`).** Copy the selected `ext/misc` files into `tsrc` with SQLite's `tool/cp.tcl`. Stage any local headers and helper sources under the names used by their include directives. Run `patch_sqlite_misc_autoext.tcl` on the staged entry points while the original header prologues are available. Then run `bundle_extra_src.tcl` to inline local dependencies. Append the prepared stock sources followed by `misc_ext_init.c` to `EXTRA_SRC`. Set `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` and the selected stock guards in `OPT_XTRA`.
-2. **Project hooks (`USE_EXTRAS=1`).** The driver calls the [sibling hooks](#how-the-msvc-driver-discovers-hooks). Each enabled hook registers its initializer with the patcher. Amalgamated hooks append prepared source paths to `EXTRA_SRC`. Static hooks such as [Vec1](#5-static-vec1-integration) contribute object names and makefile fragments. With stock modules off, the driver prepends `misc_ext_init.c` and sets `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` if either type of hook contributed build inputs.
+1. **Stock stage (`SQLITE_EXTRA=1`).** Copy the 15 selected `ext/misc` files into `tsrc` with SQLite's `tool/cp.tcl`. Stage any local headers and helper sources under the names used by their include directives. Run `patch_sqlite_misc_autoext.tcl` on the staged entry points while the original header prologues are available. Then run `bundle_extra_src.tcl` to inline local dependencies. Append the prepared stock sources followed by `misc_ext_init.c` to `EXTRA_SRC`. Set `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` and the selected stock guards in `OPT_XTRA`.
+2. **Extension hooks (`USE_EXTRAS=1`).** The driver calls the [sibling hooks](#how-the-msvc-driver-discovers-hooks). Each enabled hook registers its initializer with the patcher. Amalgamated hooks append prepared source paths to `EXTRA_SRC`. Static hooks such as [Vec1](#5-static-vec1-integration) contribute object names and makefile fragments. With the stock stage off, the driver prepends `misc_ext_init.c` and sets `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` if either type of hook contributed build inputs.
 
 `EXTRA_SRC` controls which definitions each source can see. The patcher sorts the dispatcher calls alphabetically by initializer name, independently of source order. SQLite then runs the built-in list, including this dispatcher, before the runtime list on each connection.
 
@@ -432,7 +432,7 @@ Vec1 has a link-time dependency. Under `SQLITE_ENABLE_VEC1`, `misc_ext_init.c` d
 
 ### How the MSVC driver discovers hooks
 
-With `USE_EXTRAS=1`, [the driver][static-driver] calls each sibling file matching `sqlite_ext_*` without arguments. The pattern matches any file extension, so give backups and documentation a different prefix. Each [project hook][hooks] checks its own switch before extending the caller's build settings. The [configuration table](#which-files-go-where) shows the resulting inputs.
+With `USE_EXTRAS=1`, [the driver][static-driver] calls each sibling file matching `sqlite_ext_*` without arguments. The pattern matches any file extension, so give backups and documentation a different prefix. Each [extension hook][hooks] checks its own switch before extending the caller's build settings. The [configuration table](#which-files-go-where) shows the resulting inputs.
 
 ### InfoSchema and the compiled extension list
 
@@ -465,7 +465,7 @@ With `USE_EXTRAS=1`, the [MSVC extension hook][vec-msvc-hook] defaults to `SQLIT
 
 | Driver and hook settings | Result for each target |
 | --- | --- |
-| `USE_EXTRAS=0` | The driver skips all project hooks. No Vec1 objects or registration. |
+| `USE_EXTRAS=0` | The driver skips all extension hooks. No Vec1 objects or registration. |
 | `USE_EXTRAS=1` and `SQLITE_ENABLE_VEC1=0` | The Vec1 hook returns before checking `VEC1_AVX2`. No Vec1 objects or registration. |
 | Vec1 enabled, `VEC1_AVX2=0` | One scalar object, with no reference to the AVX2 bridge. |
 | Vec1 enabled, `VEC1_AVX2=1` | One baseline object and one optimized object. The selector chooses the implementation when the connection opens. |
@@ -521,9 +521,9 @@ When recompiling the generated `sqlite3.c` yourself, retain the original compile
 
 ### Optional comparison with the Linux build
 
-The [GCC driver][gcc-guide] sources sibling `sqlite_ext_*.sh` files in filename order after selecting the stock modules. Each [hook][gcc-hooks] checks prerequisites and registers sources and SQL checks. The [Vec1 hook][vec-gcc-hook] uses `$CC -dumpmachine` to detect the compiler target. It defaults to dual mode on x86 and x86-64 and to scalar elsewhere, rejecting explicit AVX2 requests on other targets.
+The [GCC driver][gcc-guide] sources sibling `sqlite_ext_*.sh` files in filename order after selecting the `ext/misc` modules. Each [hook][gcc-hooks] checks prerequisites and registers sources and SQL checks. The [Vec1 hook][vec-gcc-hook] uses `$CC -dumpmachine` to detect the compiler target. It defaults to dual mode on x86 and x86-64 and to scalar elsewhere, rejecting explicit AVX2 requests on other targets.
 
-The hook registers a preparation callback and puts `vec1.c` in `separate_names`. When staging sources, the driver uses system Tcl or builds SQLite's Jim. It [runs the callbacks][gcc-verify], patches both groups together, checks each guard and bundles only the amalgamated sources. It [places the dispatcher][gcc-assemble] between the stock and project sources in `EXTRA_SRC`, or first when only project hooks contribute.
+The hook registers a preparation callback and puts `vec1.c` in `separate_names`. When staging sources, the driver uses system Tcl or builds SQLite's Jim. It [runs the callbacks][gcc-verify], patches both groups together, checks each guard and bundles only the amalgamated sources. It [places the dispatcher][gcc-assemble] between the `ext/misc` and project sources in `EXTRA_SRC`, or first when only hooks contribute.
 
 The [Vec1 recipes][vec-mk] use the same definitions as MSVC for each mode and add `-fPIC`. Each object depends on the staged `vec1.c` and generated `sqlite3.h`. A dual build uses `vec1-dispatch.o` and `vec1-avx2.o`. Only the latter gets `-mavx2 -mfma`. A scalar-only build uses `vec1-only.o`. The selector uses GCC's CPU feature built-ins. Keep `-mavx2`, `-mfma` and `-march=native` out of global `CFLAGS` so the baseline remains portable.
 
@@ -535,7 +535,7 @@ The [Windows/MSVC build guide][build-guide] covers prerequisites and presets for
 
 ### Before running the driver
 
-Run Windows commands in `cmd.exe` from the directory containing `sqlite_msbuild.bat`. Each build base needs its own copy of the harness and its sibling tools. Use a separate base for each configuration or architecture. Avoid spaces in the full path because upstream NMake recipes use unquoted paths. Avoid `!` because the driver uses delayed expansion. For a full build, activate a Conda installation with ICU matching the target architecture. The full preset selects every bundled project hook. Use `sqlite_msbuild.bat` directly for a custom selection. [MSVC presets][presets]
+Run Windows commands in `cmd.exe` from the directory containing `sqlite_msbuild.bat`. Each build base needs its own copy of the harness and its sibling tools. Use a separate base for each configuration or architecture. Avoid spaces in the full path because upstream NMake recipes use unquoted paths. Avoid `!` because the driver uses delayed expansion. For a full build, activate a Conda installation with ICU matching the target architecture. The full preset selects every bundled extension hook. Use `sqlite_msbuild.bat` directly for a custom selection. [MSVC presets][presets]
 
 > [!WARNING]
 > Check `where link.exe` before starting the build. In a recognized Conda/MSYS layout, [linker recovery][link-recovery] can rename a conflicting `Library\usr\bin\link.exe` to `link_.exe` outside the build base. Reserve `out\bin` for generated files. The [collector][collector] attempts to delete files directly under that directory before copying new binaries. Old headers and libraries can remain under `out\include` and `out\lib`. A child CMD isolates the launcher's variable assignments. Filesystem changes persist.
@@ -547,20 +547,20 @@ Choose a [Windows build](#choosing-a-windows-build) before setting the switches.
 
 ### Which files go where
 
-`SQLITE_EXTRA=1` selects the 15 stock `ext/misc` modules and forces ZLIB on. `USE_EXTRAS=1` runs the project hooks. Each hook can be disabled individually. “Ordinary” refers to the selected amalgamated project hooks compatible with the build. Their files appear as “project sources” in the table.
+`SQLITE_EXTRA=1` selects 15 stock SQLite extensions from `ext/misc` and forces ZLIB on. Vec1, the 16th stock extension in the full build, comes from [`ext/vec1/vec1.c`][vec-upstream]. `USE_EXTRAS=1` runs the Vec1 hook and the four project hooks. Each hook can be disabled individually. In the table, “project sources” are the files that the enabled project hooks add to the amalgamation.
 
 [`:BUILD_OPTIONS`][driver-options] clears `EXTRA_SRC`, `OPT_XTRA`, `STATIC_EXTRA` and `STATIC_RULES`. It preserves the caller's `TLIBS`. An enabled static hook sets `STATIC_EXTRA=1` to request the dispatcher. Leave this flag unset if no static hook contributes. The driver tests `if defined STATIC_EXTRA`, so even `0` would request the dispatcher.
 
-| Configuration | Group `SQLITE_EXTRA` | Group `USE_EXTRAS` | Enabled project hooks | Order in `EXTRA_SRC` | `STATIC_EXTRA` |
+| Configuration | Group `SQLITE_EXTRA` | Group `USE_EXTRAS` | Enabled hooks | Order in `EXTRA_SRC` | `STATIC_EXTRA` |
 | --- | ---: | ---: | --- | --- | --- |
 | No harness extensions | 0 | 0 | None | Empty | Unset |
-| Stock only | 1 | 0 | None | Stock sources, `misc_ext_init.c` | Unset |
-| Project only, amalgamated | 0 | 1 | Ordinary only | `misc_ext_init.c`, project sources | Unset |
-| Combined, amalgamated | 1 | 1 | Ordinary only | Stock sources, `misc_ext_init.c`, project sources | Unset |
+| `ext/misc` only | 1 | 0 | None | `ext/misc` sources, `misc_ext_init.c` | Unset |
+| Project only, amalgamated | 0 | 1 | Project hooks only | `misc_ext_init.c`, project sources | Unset |
+| Combined, amalgamated | 1 | 1 | Project hooks only | `ext/misc` sources, `misc_ext_init.c`, project sources | Unset |
 | Vec1 only | 0 | 1 | Vec1 only | `misc_ext_init.c` | `1` |
-| Stock and Vec1 | 1 | 1 | Vec1 only | Stock sources, `misc_ext_init.c` | `1` |
-| Amalgamated project sources and Vec1 | 0 | 1 | Ordinary and Vec1 | `misc_ext_init.c`, project sources | `1` |
-| Full build | 1 | 1 | All four ordinary hooks and Vec1 | Stock sources, `misc_ext_init.c`, project sources | `1` |
+| All 16 stock extensions | 1 | 1 | Vec1 only | `ext/misc` sources, `misc_ext_init.c` | `1` |
+| Amalgamated project sources and Vec1 | 0 | 1 | Project hooks and Vec1 | `misc_ext_init.c`, project sources | `1` |
+| Full build | 1 | 1 | All four project hooks and Vec1 | `ext/misc` sources, `misc_ext_init.c`, project sources | `1` |
 
 When the stock stage is off, [the driver][static-driver] prepends `misc_ext_init.c` if either `EXTRA_SRC` or `STATIC_EXTRA` is defined. This is why a Vec1-only build includes exactly one extra source. The [`VEC1_AVX2` setting](#choosing-a-vec1-mode) selects the separately compiled objects.
 
@@ -579,7 +579,7 @@ If all hooks are disabled individually, `USE_EXTRAS=1` contributes nothing. With
 
 This excerpt illustrates step 4 inside the initialized batch driver, after `.target_source`. It uses the harness paths and variables already in scope. The final command shows how the four staged modules reach NMake.
 
-The [production script][stock-stage] selects all 15 stock modules, checks each helper's exit status and runs project hooks before the final build. The excerpt omits the production export replacement, import-library regeneration and artifact collection.
+The [production script][stock-stage] prepares all 15 modules in `MISC_EXT`, checks each helper's exit status and runs the extension hooks before the final build. The excerpt omits the production export replacement, import-library regeneration and artifact collection.
 
 ```cmd
 set "MISC_EXT=csv.c decimal.c regexp.c series.c"
@@ -608,7 +608,7 @@ cd /d "%BUILDDIR%"
 nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%"
 ```
 
-The full script also configures ordinary SQLite facilities independently of the registration mechanism, including `SESSION=1`, `RBU=1` and `API_ARMOR=1`. The build guide lists the stock modules and the precise guard for each. [Stock SQLite extensions][stock]
+The full script also configures ordinary SQLite facilities independently of the registration mechanism, including `SESSION=1`, `RBU=1` and `API_ARMOR=1`. The build guide lists the [15 `ext/misc` modules and their compiler guards][stock].
 
 #### How NMake links the static objects
 
@@ -636,7 +636,7 @@ The integration covers the normal amalgamation, library and shell targets. Utili
 
 Start in the directory containing `sqlite_msbuild.bat` with a fresh x86 or x64 developer prompt and the matching Conda installation with ICU. Review the [driver precautions](#before-running-the-driver), including the full launcher's environment access.
 
-The [full launcher][full-launcher] enables all five bundled project hooks, including `SQLITE_ENABLE_VEC1=1`. It preserves an explicit `VEC1_AVX2` selection. The first three commands clear the InfoSchema startup overrides in the current prompt so the checks use the default activation, schema name and suffix. `cmd /d /c` confines the launcher's settings to a child process. The shell runs only if the launcher succeeds.
+The [full launcher][full-launcher] enables all four project extensions and sets `SQLITE_ENABLE_VEC1=1`. It preserves an explicit `VEC1_AVX2` selection. The first three commands clear the InfoSchema startup overrides in the current prompt so the checks use the default activation, schema name and suffix. `cmd /d /c` confines the launcher's settings to a child process. The shell runs only if the launcher succeeds.
 
 ```cmd
 set "SQLITE_OMIT_INFOSCHEMA_AUTOACTIVATE="
@@ -663,7 +663,7 @@ abs|1
 abc|12|["12","3"]
 ```
 
-The first row checks the dispatcher option and value case-insensitively. The next five rows verify the compiled selections for ICUex, InfoSchema, PackedBlob, RegexpMatches and Vec1.
+The first row checks the dispatcher option and value case-insensitively. The next five rows identify the extensions selected through hooks. The first four are the project extensions ICUex, InfoSchema, PackedBlob and RegexpMatches. The fifth is Vec1, a stock SQLite extension.
 
 The remaining queries exercise the extensions on the open connection. InfoSchema reports the one-argument built-in `abs`. The final row exercises ICUex, PackedBlob and RegexpMatches. The `12` counts eight bytes for two binary32 elements and four bytes for the PackedBlob trailer. [MSVC registration checks][registration]
 
@@ -671,7 +671,7 @@ The shell exits after printing the results. If the inventory fails, follow the [
 
 ### A Vec1-only build on Windows
 
-Review the [driver precautions](#before-running-the-driver). Use a clean build base and a fresh x86 or x64 developer prompt in the directory containing `sqlite_msbuild.bat`. These switches disable the stock stage, ICU, ZLIB and the other project hooks. Use the driver directly because the [full launcher][full-launcher] would override the hook selections.
+Review the [driver precautions](#before-running-the-driver). Use a clean build base and a fresh x86 or x64 developer prompt in the directory containing `sqlite_msbuild.bat`. These switches disable the stock stage, ICU, ZLIB and the four project hooks. Use the driver directly because the [full launcher][full-launcher] would override the hook selections.
 
 ```cmd
 set "USE_ICU=0"
@@ -693,7 +693,7 @@ In this configuration, `EXTRA_SRC` contains only `misc_ext_init.c`. For a scalar
 
 #### Four project extensions without Vec1
 
-Use a clean build base and a fresh developer prompt with matching ICU. Keep the default stock stage and all four ordinary project hooks enabled. Clear the three InfoSchema startup overrides as in the [full Windows build](#full-windows-build). Run `set "SQLITE_ENABLE_VEC1=0"` followed by `sqlite_msbuild.bat` directly. The full launcher would re-enable Vec1.
+Use a clean build base and a fresh developer prompt with matching ICU. Keep the default stock stage and all four project hooks enabled. Clear the three InfoSchema startup overrides as in the [full Windows build](#full-windows-build). Run `set "SQLITE_ENABLE_VEC1=0"` followed by `sqlite_msbuild.bat` directly. The full launcher would re-enable Vec1.
 
 After a successful build, start `out\bin\sqlite3.exe -init NUL -list -noheader :memory:` in the same prompt. Use the same five-name filter as the full build. A fifth row for `vec1` means the build selected Vec1.
 
@@ -781,10 +781,10 @@ For the full build or the [four-project-extension control](#four-project-extensi
 SELECT count(*) AS selected_stock
 FROM information_schema.autoexts
 WHERE name IN ('compress','csv','decimal','fuzzer','noop','prefixes','regexp',
-               'remember','rot','series','sha','shathree','sqlar','uint','uuid');
+               'remember','rot','series','sha','shathree','sqlar','uint','uuid','vec1');
 ```
 
-Expect `15`. The [inventory][inventory-src] contains distinct names. The [stock sources][stock] `rot13.c` and `sha1.c` contribute `rot` and `sha`. The count confirms selection of all 15 names. The [CSV and Series example](#checking-stock-modules-in-a-library-connection) tests two representative interfaces on a library connection.
+Expect `16` in the full build and `15` in the control without Vec1. The [inventory][inventory-src] contains distinct names, so the scalar and AVX2 implementations of Vec1 count as one extension. The [stock sources][stock] `rot13.c` and `sha1.c` contribute `rot` and `sha`. The [CSV and Series example](#checking-stock-modules-in-a-library-connection) tests two representative interfaces on a library connection.
 
 ### Building a client for the packaged libraries
 
@@ -1074,7 +1074,7 @@ The project links locate the source repositories. The script table below identif
 
 | MSVC file | Responsibility |
 | --- | --- |
-| [`sqlite_msbuild.bat`][build-script] | Stages the stock sources, runs the hooks, places the dispatcher, invokes NMake and the export generator, and collects the artifacts. |
+| [`sqlite_msbuild.bat`][build-script] | Stages the `ext/misc` sources, runs the hooks, places the dispatcher, invokes NMake and the export generator, and collects the artifacts. |
 | [`tool/patch_sqlite_misc_autoext.tcl`][patcher] | Adapts ordinary entry points and writes `misc_ext_init.c` for all selected initializers. |
 | [`tool/bundle_extra_src.tcl`][bundler] | Expands local includes in the staged sources destined for `sqlite3.c`. |
 | [`tool/file_utils.tcl`][file-utils] | Provides path checks, temporary files and replacement recovery for the patcher, bundler and Vec1 adapter. |
