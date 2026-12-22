@@ -51,7 +51,7 @@ Each topic has its own folder containing a `README.md` and any supporting files.
 #### Builds and Extensions
 
 - [Building SQLite and SQLiteODBC with ICU and additional extensions on Windows](https://pchemguy.github.io/SQLite-ICU-MinGW)
-- [Registering SQLite extensions on each connection with MSVC](./notes/11-sqlite-msvc-build/README.md)
+- [How to turn ordinary loadable SQLite extensions into auto-extensions in MSVC amalgamation builds](./notes/11-sqlite-msvc-build/README.md)
 - [SQLiteExtensionTemplate: C extension development and testing](https://github.com/pchemguy/SQLiteExtensionTemplate)
 - [SQLitePackedBlob: compact storage for numeric arrays and embeddings](https://github.com/pchemguy/SQLitePackedBlob)
 - [SQLiteRegexpMatches: JSON arrays of regular-expression matches](https://github.com/pchemguy/SQLiteRegexpMatches)
