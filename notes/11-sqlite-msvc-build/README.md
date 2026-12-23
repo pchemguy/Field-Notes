@@ -218,11 +218,11 @@ The scanner joins continued lines and ignores prototypes, comments, literals and
 
 #### How the patcher derives guard names
 
-The patcher derives `SQLITE_ENABLE_<NAME>` from the initializer. For a loader such as `sqlite3_csv_init`, it uppercases the stem `csv` to obtain `SQLITE_ENABLE_CSV`. In [the stock selection][stock], `rot13.c` defines `sqlite3_rot_init` and needs `SQLITE_ENABLE_ROT`. Likewise, `sha1.c` defines `sqlite3_sha_init` and needs `SQLITE_ENABLE_SHA`. When a file defines a matching pair of entry points, the loadable name determines the guard.
+The patcher derives `SQLITE_ENABLE_<NAME>` from the initializer. For a loadable entry point such as `sqlite3_csv_init`, it uppercases the stem `csv` to obtain `SQLITE_ENABLE_CSV`. In [the stock selection][stock], `rot13.c` defines `sqlite3_rot_init` and needs `SQLITE_ENABLE_ROT`. Likewise, `sha1.c` defines `sqlite3_sha_init` and needs `SQLITE_ENABLE_SHA`. When a file defines a matching pair of entry points, the loadable name determines the guard.
 
 For a core initializer alone, the patcher inserts underscores at lowercase-to-uppercase transitions in its CamelCase name. A hypothetical file containing only `sqlite3StmtVtabInit` would yield `SQLITE_ENABLE_STMT_VTAB`.
 
-SQLite's actual [`stmt.c`][stmt-source] also defines `sqlite3_stmt_init`. Its loader yields the stem `Stmt` and its core initializer yields `StmtVtab`. The patcher stops with `mismatched loader and core initializers`. SQLite already [includes `stmt.c`][amalgamator] in the amalgamation. Use SQLite's own `SQLITE_ENABLE_STMTVTAB` guard in [`main.c`][main-c] for this module.
+SQLite's actual [`stmt.c`][stmt-source] also defines `sqlite3_stmt_init`. Its loadable entry point yields the stem `Stmt` and its core initializer yields `StmtVtab`. The patcher stops with `mismatched loader and core initializers`. SQLite already [includes `stmt.c`][amalgamator] in the amalgamation. Use SQLite's own `SQLITE_ENABLE_STMTVTAB` guard in [`main.c`][main-c] for this module.
 
 #### Avoiding collisions between `sqlite3.c` and `shell.c`
 
@@ -290,7 +290,7 @@ A missing file, an unsupported initializer or a mismatch under `--expect-guards`
 
 ### Applying the CSV method to your own extension
 
-To include an ordinary extension in `sqlite3.c`, put `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat` and enable `USE_EXTRAS=1`. Follow the [MSVC hook conventions][hook-contract]. The [InfoSchema hook][infoschema-hook] stages a module that already has a core initializer. For a loader, first [check its signature and API setup](#which-entry-points-can-be-converted).
+To include an ordinary extension in `sqlite3.c`, put `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat` and enable `USE_EXTRAS=1`. Follow the [MSVC hook conventions][hook-contract]. The [InfoSchema hook][infoschema-hook] stages a module that already has a core initializer. For a loadable entry point, first [check its signature and API setup](#which-entry-points-can-be-converted).
 
 Choose a distinct initializer and guard for each extension. Two modules exporting `sqlite3_extension_init` both yield `sqlite3ExtensionInit` and `SQLITE_ENABLE_EXTENSION`, even if their filenames differ. Give the staged entry points [module-specific names](https://www.sqlite.org/loadext.html) before conversion or use a dedicated adapter such as [the one for Vec1](#from-the-upstream-entry-points-to-one-dispatcher-call).
 
@@ -441,7 +441,7 @@ If the generator supplies a complete array, the resulting JSON can be malformed.
 
 ## 5. Static Vec1 integration
 
-The MSVC harness compiles [Vec1][vec-upstream] separately from the amalgamation. Compiling `ext/vec1/vec1.c` from the SQLite source archive twice with different options puts a baseline implementation and an AVX2 implementation in one x86 or x64 binary. Only the optimized object needs AVX2 instructions. SQLite and the selector keep their baseline instruction set.
+The MSVC harness compiles [Vec1][vec-upstream] separately from the amalgamation. In dual mode, the harness compiles the adapted `tsrc\vec1.c` twice with different compiler options to include both scalar and AVX2 implementations in a single x86 or x64 binary. Only the optimized object needs AVX2 instructions. SQLite and the selector keep their baseline instruction set.
 
 ### Choosing a Vec1 mode
 
