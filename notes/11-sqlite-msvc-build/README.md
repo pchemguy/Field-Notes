@@ -8,16 +8,16 @@ urls:
 
 ## 1. Purpose and build configurations
 
-SQLite has two mechanisms for initializing extensions automatically on every new database connection. **Both invoke the initializer at runtime**, whether the extension is part of the amalgamation or is compiled separately and linked statically.
+SQLite has two mechanisms for initializing extensions automatically on each new database connection. **Both invoke the initializer at runtime**, whether the extension is part of the amalgamation or compiled separately and linked statically. In this field note, I use the [Windows/MSVC harness][msvc] to add ordinary loadable extensions to SQLite's built-in list.
 
-1. **The built-in list.** SQLite originally used [`sqlite3BuiltinExtensions[]`][builtins] for its own extensions. ICU and FTS5, for example, can be built as loadable modules or as part of SQLite. When built in, their initializers appear in this list.
-2. **The public API.** An application or extension calls [`sqlite3_auto_extension(X)`][auto-api] to add the entry point `X` to a separate list. SQLite [invokes these callbacks][open-sequence] on each subsequent connection after the built-in initializers succeed.
+1. **The built-in list.** SQLite uses [`sqlite3BuiltinExtensions[]`][main-c] for its own extensions. ICU and FTS5, for example, can be built as loadable modules or as part of SQLite. When built in, their initializers appear in this list.
+2. **The public API.** An application or extension calls [`sqlite3_auto_extension(X)`][auto-api] to add the entry point `X` to a separate list. SQLite invokes these callbacks on each subsequent connection after the built-in initializers succeed.
 
-**This field note and the [MSVC build harness][harness] use the built-in list.** The [proposal for a built-in auto-extension hook](https://sqlite.org/forum/info/00829394c74a670f) explains why a custom build might need an alternative to calling `sqlite3_auto_extension()` in each host application. [Stephan Beal's Fossil check-in](https://sqlite.org/src/info/423e77277a61d7fe) introduced `SQLITE_EXTRA_AUTOEXT` so the build could supply a “builtin auto-extension” without modifying SQLite's core sources.
+The [SQLite forum discussion](https://sqlite.org/forum/info/00829394c74a670f) explains the motivation for extending the built-in list. A custom SQLite build can supply a common set of extensions to every host application through the [`SQLITE_EXTRA_AUTOEXT` hook in `main.c`][main-c]. At build time, the harness sets `SQLITE_EXTRA_AUTOEXT` to `sqlite3ExtraAutoExtInit`. When a connection opens, SQLite calls this generated dispatcher, which invokes the selected initializers.
 
-The hook first shipped in SQLite 3.44.0. At build time, the harness sets `SQLITE_EXTRA_AUTOEXT` to `sqlite3ExtraAutoExtInit`. At runtime, SQLite passes each new connection to this generated dispatcher, which calls the selected extensions' initializers.
+To turn selected loadable extensions from SQLite's [`ext/misc/`](https://github.com/sqlite/sqlite/tree/master/ext/misc) directory into auto-extensions, the harness adapts the entry point in a staged copy of each module. It adds those copies to the amalgamation through `EXTRA_SRC` in SQLite's stock [`Makefile.msc`][makefile]. An application can use the extensions as soon as `sqlite3_open()` succeeds, without loading an extension DLL or calling `sqlite3_auto_extension()`.
 
-To turn selected loadable extensions from SQLite's [`ext/misc/`](https://github.com/sqlite/sqlite/tree/4f2185f595b57b2c003b2420b8bd225ea8905c81/ext/misc) directory into auto-extensions, the harness adapts the entry point in a staged copy of each module. It adds those copies to the amalgamation through the `EXTRA_SRC` option in SQLite's stock `Makefile.msc`. The application can use these extensions as soon as `sqlite3_open()` succeeds, without loading an extension DLL or calling `sqlite3_auto_extension()`. I use [SQLite's CSV extension][csv-source] to show how to adapt the entry point and verify automatic registration.
+I use [CSV][csv-source] to show the conversion and [Series][series-source] to show why I check the result in a library client. [Vec1](#5-static-vec1-integration) uses the same dispatcher with separately compiled scalar and AVX2 implementations. Both approaches leave SQLite's core sources, `Makefile.msc` and `mksqlite3c.tcl` unchanged.
 
 ### Following CSV from source to a working query
 
@@ -26,43 +26,28 @@ For a source walkthrough, start with the entry points below. To run the examples
 1. [Compare the entry points](#static-initializer-conversion). The loader calls `sqlite3_csv_init(db, pzErrMsg, pApi)`. The built-in path needs `sqlite3CsvInit(db)`.
 2. [Patch CSV and Series in isolation](#patching-csv-and-series-in-isolation). Save the header-bearing copies before [bundling](#4-bundling-and-source-order) if you want to build the loadable forms too.
 3. [Inspect the dispatcher](#dispatcher-generation). Find the declaration and call guarded by `SQLITE_ENABLE_CSV`, then see [how SQLite reaches the dispatcher](#2-connection-initialization-and-the-generated-dispatcher).
-4. [Trace the stock build](#worked-excerpt-inside-the-driver--four-stock-modules) from `MISC_EXT` to `EXTRA_SRC`. The driver stages fresh copies for the build. The files under `out\pair` are for inspection.
+4. [Trace the stock build](#worked-excerpt-inside-the-driver--four-stock-modules) from the guard and source pairs in the call to `stage_sources.bat` to the resulting `EXTRA_SRC` list. The driver stages fresh copies for the build. The files under `out\pair` are for inspection.
 5. [Run the CSV and Series join](#checking-stock-modules-in-a-library-connection) on a fresh library connection. Look for `alpha|42|1` and `alpha|42|2`. The shell can register Series independently.
-
-[Vec1](#5-static-vec1-integration) · [Windows builds](#6-the-msvc-build-pipeline) · [Verification](#7-verifying-the-build) · [Conda and testing](#8-conda-and-extension-testing) · [Projects and scripts](#9-project-family-and-scripts)
-
-### From core patches to staged sources
-
-A few years ago, I experimented with a customized SQLite build process for integrating selected ordinary loadable extensions from `ext/misc` directly into the amalgamation and registering them as auto-extensions.
-
-My primary target is the native Windows/MSVC build, although I have also used the same general approach with MinGW/MSYS2.
-
-The original process required patching extension sources such as `ext/misc/csv.c`, patching `main.c`, and modifying parts of the build system, including `Makefile.msc` and `mksqlite3c.tcl`. It worked, but maintaining those changes across SQLite updates was unnecessarily cumbersome.
-
-The MSVC harness patches staged copies in `out\build\tsrc`. In the full build, it adds the selected `ext/misc` sources to the amalgamation and compiles Vec1 separately. Both paths leave SQLite's core sources, `Makefile.msc` and `mksqlite3c.tcl` unchanged.
-
-The SQLite forum thread on [Windows exports with `EXTRA_SRC`][forum] explains why the build also needs to control which symbols the DLL exports.
 
 ### Choosing a Windows build
 
-The examples use the [MSVC harness at `8ef082e`][harness]. Use a separate clean checkout or copy of the harness with its own `out` tree for each configuration.
+Use a separate clean copy of the [MSVC harness][msvc] with its own `out` tree for each configuration.
 
 | Configuration | Where to start | What to verify |
 | --- | --- | --- |
 | Full build | [Full Windows build](#full-windows-build) with matching ICU | Check the [16 stock extensions](#checking-the-stock-selection), including Vec1, and the four project extensions. Exercise [CSV and Series](#checking-stock-modules-in-a-library-connection) and the [live Vec1 interfaces](#verifying-vec1). |
 | Vec1 only, dual | [Direct driver](#a-vec1-only-build-on-windows) with `VEC1_AVX2=1` on x86 or x64 | Check for two Vec1 objects and [run the calculation](#calculation-and-runtime-selection-with-vec1-enabled). The host determines which implementation runs. |
 | Vec1 only, scalar | [Direct driver](#a-vec1-only-build-on-windows) with `VEC1_AVX2=0` | Expect one scalar object, scalar execution and no [AVX2 bridge](#windows-archive-and-dll-symbols). |
+| Four project extensions without Vec1 | [Direct driver with Vec1 disabled](#four-project-extensions-without-vec1) and matching ICU | Verify all four project names, a [stock count of 15](#checking-the-stock-selection) and no Vec1 interfaces. |
 | All harness extensions disabled | [Negative control](#all-harness-extensions-disabled) with the Vec1-only switches and `SQLITE_ENABLE_VEC1=0` | Expect [both interface lookups](#interface-lookups-for-every-configuration) to return no rows and [both symbol checks](#windows-archive-and-dll-symbols) to find no Vec1 initializer. |
 
-These experimental scripts depend on SQLite's build internals, which can change between source versions. The upstream examples use [SQLite `4f2185f`][source-revision]. The driver downloads a [moving SQLite source snapshot][snapshot] or reuses the cached ZIP. Record the actual `sqlite_source_id()` when comparing builds. Implementation links identify the revisions examined here. The [maintained MSVC guide][build-guide] follows `master`.
+The driver's [`:SQLITE_DOWNLOAD` step][build-script] downloads a SQLite source snapshot or reuses the cached ZIP. SQLite's build internals can change between versions. Record the result of `sqlite_source_id()` from the binary you test, along with the [build settings](#rebuilding-after-a-change).
+
+[Vec1](#5-static-vec1-integration) · [Windows builds](#6-the-msvc-build-pipeline) · [Verification](#7-verifying-the-build) · [Conda and testing](#8-conda-and-extension-testing) · [Projects and scripts](#9-project-family-and-scripts)
 
 ## 2. Connection initialization and the generated dispatcher
 
-Which callback signature does `SQLITE_EXTRA_AUTOEXT` require, and how does SQLite reach the dispatcher? The harness uses three SQLite facilities.
-
-1. The `sqlite3.c` rule in `Makefile.msc` passes `$(EXTRA_SRC)` to the amalgamation generator after its regular arguments. [Makefile.msc][makefile]
-2. `mksqlite3c.tcl` processes its stock source list and then appends the extra files in argument order. Its `copy_file_verbatim` routine trims trailing whitespace and emits file-boundary comments. It leaves C include directives for the compiler. [Amalgamation generator][amalgamator]
-3. When `SQLITE_EXTRA_AUTOEXT` is defined, `main.c` declares `int SQLITE_EXTRA_AUTOEXT(sqlite3*)`. The `sqlite3BuiltinExtensions` array uses that same macro as a function name. [Connection initialization][main-c]
+The `SQLITE_EXTRA_AUTOEXT` hook requires a function with the signature `int init(sqlite3 *db)`. When the macro is defined, [`main.c`][main-c] declares `int SQLITE_EXTRA_AUTOEXT(sqlite3*)` and uses the macro as a function name in `sqlite3BuiltinExtensions[]`.
 
 ```c
 #ifdef SQLITE_EXTRA_AUTOEXT
@@ -76,11 +61,11 @@ The build supplies the function name on the compiler command line.
 -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit
 ```
 
-With that definition, the array entry names `sqlite3ExtraAutoExtInit`. Its implementation is supplied through an extra source file, `misc_ext_init.c`. During `openDatabase()`, SQLite passes the new `sqlite3 *db` to each initializer in the array while the return code is `SQLITE_OK`. Each new connection therefore gets its own registrations.
+The array entry now names `sqlite3ExtraAutoExtInit`, defined in the generated file `misc_ext_init.c`. During `openDatabase()`, SQLite passes the new `sqlite3 *db` to each initializer in the array while the return code is `SQLITE_OK`. Each connection therefore gets its own registrations.
 
 ### Built-in initializers and public automatic extensions
 
-SQLite runs the built-in initializers first. If they all succeed, `openDatabase()` calls `sqlite3AutoLoadExtensions(db)` to run the automatic extensions registered through the public API. An error in a built-in initializer can prevent the connection from opening and skip the runtime callbacks. [Open sequence][open-sequence] · [Open error handling][open-error]
+If all built-in initializers succeed, [`openDatabase()`][main-c] calls [`sqlite3AutoLoadExtensions(db)`][runtime-list]. An error in a built-in initializer can prevent the connection from opening and skip the callbacks registered through `sqlite3_auto_extension()`.
 
 | Property | Compiled-in path used here | Public automatic-extension API |
 | --- | --- | --- |
@@ -89,15 +74,13 @@ SQLite runs the built-in initializers first. If they all succeed, `openDatabase(
 | Error reporting | The initializer returns a SQLite status code. | The callback can also supply an allocated error message. |
 | After `sqlite3_reset_auto_extension()` | The dispatcher still runs on the next connection. | The runtime list is empty until another registration. |
 
-The public API declares its argument as a generic function pointer. SQLite invokes it with three arguments. Casting the one-argument dispatcher to that pointer type would leave the signatures incompatible. [Public API contract][auto-api] · [Runtime list and invocation][runtime-list]
+The [public API][auto-api] declares its argument as a generic function pointer. SQLite invokes it with three arguments. Casting the one-argument dispatcher to that pointer type would leave the signatures incompatible.
 
-The [`SQLITE_EXTRA_INIT` hook][library-init] runs once per [library initialization cycle](https://sqlite.org/c3ref/initialize.html), while `SQLITE_EXTRA_AUTOEXT` runs once per new connection. As [upstream Vec1's `sqlite3_vec1_extra_init`][vec-extra-init] illustrates, a library initializer can call `sqlite3_auto_extension(X)` to add `X` to the runtime list, which `sqlite3_reset_auto_extension()` clears.
-
-For ordinary amalgamated extensions, using the built-in list reduces the required customization to preparation of the extension sources themselves. The remainder of the integration can be controlled through the build command line.
+The [`SQLITE_EXTRA_INIT` hook][main-c] runs once per [library initialization cycle](https://sqlite.org/c3ref/initialize.html), while `SQLITE_EXTRA_AUTOEXT` runs once per new connection. As [upstream Vec1's `sqlite3_vec1_extra_init`][vec-upstream] illustrates, a library initializer can call `sqlite3_auto_extension(X)` to add `X` to the public list, which `sqlite3_reset_auto_extension()` clears.
 
 ### Dispatcher generation
 
-For a build with just CSV and Series, the [initializer patcher][patcher] generates three blocks in `misc_ext_init.c`. Module-specific `SQLITE_ENABLE_*` definitions select the calls in `sqlite3ExtraAutoExtInit()` and the names in `SQLITE_AUTOEXT_LIST`.
+For a build with just CSV and Series, the [initializer patcher][patcher] generates three blocks in `misc_ext_init.c`. It sorts the initializer stems (`Csv` and `Series`) once and uses that order for the declarations, calls and name fragments. The `SQLITE_ENABLE_*` definitions select which entries the compiler includes.
 
 **Declarations.** A comment above each guarded declaration identifies the staged source that supplied the initializer.
 
@@ -106,6 +89,10 @@ For a build with just CSV and Series, the [initializer patcher][patcher] generat
 #ifdef SQLITE_ENABLE_CSV
 int sqlite3CsvInit(sqlite3*);
 #endif
+/* Source: series.c */
+#ifdef SQLITE_ENABLE_SERIES
+int sqlite3SeriesInit(sqlite3*);
+#endif
 ```
 
 **Calls.** The second block defines the dispatcher named by `SQLITE_EXTRA_AUTOEXT`.
@@ -113,15 +100,12 @@ int sqlite3CsvInit(sqlite3*);
 ```c
 int sqlite3ExtraAutoExtInit(sqlite3 *db){
   int rc = SQLITE_OK;
-
 #ifdef SQLITE_ENABLE_CSV
   if( rc==SQLITE_OK ) rc = sqlite3CsvInit(db);
 #endif
-
 #ifdef SQLITE_ENABLE_SERIES
   if( rc==SQLITE_OK ) rc = sqlite3SeriesInit(db);
 #endif
-
   return rc;
 }
 ```
@@ -151,64 +135,13 @@ With both guards defined, the compiler concatenates the adjacent string literals
 
 The `#ifdef` guards let one set of prepared sources serve different builds. Defining `SQLITE_ENABLE_CSV=0` still selects both the initializer and the name. Leave the macro undefined to omit both, even when `csv.c` is present in the amalgamation. The list records build selections even if an initializer later fails or the dispatcher stops before reaching it.
 
-The [InfoSchema hook][infoschema-hook] checks the value of the batch variable before compilation. With `set "SQLITE_ENABLE_INFOSCHEMA=0"`, it skips staging InfoSchema and adding its compiler definition. The CSV guard in the generated C tests only whether its macro is defined.
+The dispatcher calls `sqlite3CsvInit(db)`. Where does that one-argument function come from when the original CSV source defines only `sqlite3_csv_init(db, pzErrMsg, pApi)`?
 
 ## 3. Preparing ordinary extensions
 
-### Why the extension sources need preparation
-
-`mksqlite3c.tcl` appends extra sources to the amalgamation after the SQLite core source.
-
-An ordinary `ext/misc` loadable extension is generally written for a different compilation model.
-
-* It includes `sqlite3ext.h`.
-* It uses `SQLITE_EXTENSION_INIT1` and `SQLITE_EXTENSION_INIT2` to access the host's SQLite API table.
-* It exports an entry point such as `sqlite3_csv_init()`.
-* It may include private headers or auxiliary C sources.
-* SQLite may also compile the same module into `shell.c`. If both translation units use a patched copy, their external initializer names can collide. Even with distinct symbols, the shell can register the same SQL name again.
-
-The extension sources therefore need to be adapted before they are passed through `EXTRA_SRC`.
-
-I use two Tcl scripts for this preparation. Keep [`file_utils.tcl`][file-utils] beside them and the [Vec1 adapter][vec-adapter]. All three scripts load this [shared helper](#file-preservation-and-replacement) relative to their own location, regardless of the working directory.
-
-1. [`patch_sqlite_misc_autoext.tcl`][patcher] adapts the entry points and writes the dispatcher.
-2. [`bundle_extra_src.tcl`][bundler] recursively expands literal includes of staged local headers and C sources. The compiler still needs any external headers and dependencies left in the source.
-
-To prepare sources for a normal build, the MSVC driver requests NMake's `.target_source` target from `out\build`. With the stock stage enabled, it copies the selected modules from `out\sqlite\ext\misc` into `out\build\tsrc` and runs both helpers there with SQLite's `out\build\jimsh0.exe`. The original files in the SQLite checkout are available for comparison with each transformation below. [MSVC build script][build-script]
-
 ### Converting CSV with `patch_sqlite_misc_autoext.tcl`
 
-The patcher converts CSV's loadable entry point into an initializer that the generated dispatcher can call from SQLite's built-in initializer list. For the [two-file exercise](#patching-csv-and-series-in-isolation), start with fresh copies of the upstream sources.
-
-#### Conditional public-header setup
-
-The patcher recognizes the usual loadable-extension prologue with either a quoted or an angle-bracket include. The quoted form reads as follows.
-
-```c
-#include "sqlite3ext.h"
-SQLITE_EXTENSION_INIT1
-```
-
-The replacement selects the public header for the compilation mode.
-
-```c
-#ifndef SQLITE_CORE
-  #include "sqlite3ext.h"
-  SQLITE_EXTENSION_INIT1
-#else
-  #include "sqlite3.h"
-#endif
-```
-
-When the source is incorporated into `sqlite3.c`, the extension uses the core SQLite declarations.
-
-When it is compiled as a loadable extension, `SQLITE_EXTENSION_INIT1` declares the module's API-table pointer. The exported wrapper initializes it from the host's `pApi` argument before any registration calls. [SQLite extension API header][ext-header]
-
-The header matcher expects `SQLITE_EXTENSION_INIT1` immediately after the include, allowing whitespace. In [`prefixes.c`][prefixes-source], an intervening `#endif` prevents that substitution. The macro survives bundling and expands to a [no-op under `SQLITE_CORE`][init-macros]. Check the resulting prologue when adopting a new module.
-
-#### Static initializer conversion
-
-The CSV module has the conventional three-argument loadable-extension entry point. [Upstream CSV source][csv-source]
+In [`ext/misc/csv.c`][csv-source], the loadable entry point receives a database connection, a place to return an error message and the host's SQLite API table.
 
 ```c
 int sqlite3_csv_init(
@@ -218,38 +151,22 @@ int sqlite3_csv_init(
 )
 ```
 
-The patcher gives the registration body the one-argument signature expected by the built-in registry.
+The harness transforms a copy in `out\build\tsrc`. The [two-file exercise](#patching-csv-and-series-in-isolation) lets you inspect the same transformation in a disposable directory.
+
+#### Static initializer conversion
+
+The [patcher's `adapt_loader` procedure][patcher] keeps the registration body in a private function, `sqlite3CsvInitBody`. It generates two entry points that call this function. The following excerpt omits the comment above the loadable entry point.
 
 ```c
-int sqlite3CsvInit(sqlite3 *db)
-```
-
-The patcher removes `SQLITE_EXTENSION_INIT2(pApi)` and the unused-parameter cast `(void)pzErrMsg;` when present. It preserves comments and registration calls that follow on the same line. Calls in the body, such as `sqlite3_create_module(db, "csv", ...)`, still register against the supplied connection. Here “static” describes how the module is linked. The C function itself has external linkage.
-
-The script also recognizes modules that already provide an initializer in the `sqlite3<Name>Init()` form. Such modules can be registered without converting an exported `sqlite3_<name>_init()` entry point.
-
-#### Which entry points can be converted?
-
-The patcher matches C source text. Detection looks for an entry-point name, while the signature replacement expects the types **and parameter names** shown above. For example, this valid function signature uses different names.
-
-```c
-int sqlite3_sample_init(sqlite3 *db, char **err, const sqlite3_api_routines *api)
-```
-
-With those names, the patcher can report success, leave the original definition intact and append a second loadable wrapper that calls a missing `sqlite3SampleInit`. A dispatcher declaration alone cannot establish that the corresponding definition exists. [Detection and replacement patterns][patch-patterns]
-
-#### How the patcher derives guard names
-
-The generated guards follow the `SQLITE_ENABLE_<NAME>` convention. For a dynamic entry point such as `sqlite3_csv_init`, the guard is derived from `csv`. When only a core initializer is available, the patcher inserts underscores at lowercase-to-uppercase transitions in its CamelCase name. In a hypothetical file containing only `sqlite3StmtVtabInit`, this yields `SQLITE_ENABLE_STMT_VTAB`. The names come from the initializer. Among the harness's selected `ext/misc` modules, `rot13.c` uses `SQLITE_ENABLE_ROT` and `sha1.c` uses `SQLITE_ENABLE_SHA`.
-
-SQLite's actual [`stmt.c`][stmt-source] also contains `sqlite3_stmt_init`. The patcher looks for a dynamic entry point first and would select `SQLITE_ENABLE_STMT` for that file. SQLite already [includes `stmt.c`][amalgamator-order] and uses its own guard `SQLITE_ENABLE_STMTVTAB` in [`main.c`][main-c]. Use the upstream guard for this built-in module.
-
-#### Preservation of loadable-extension support
-
-For converted modules, the script appends a non-core wrapper that restores the conventional exported entry point.
-
-```c
-#ifndef SQLITE_CORE
+static int sqlite3CsvInitBody(sqlite3*, char**, const sqlite3_api_routines*);
+#ifdef SQLITE_CORE
+int sqlite3CsvInit(sqlite3 *db){
+  char *zError = 0;
+  int rc = sqlite3CsvInitBody(db, &zError, 0);
+  sqlite3_free(zError);
+  return rc;
+}
+#else
 #ifdef _WIN32
 __declspec(dllexport)
 #endif
@@ -258,42 +175,80 @@ int sqlite3_csv_init(
   char **pzErrMsg,
   const sqlite3_api_routines *pApi
 ){
-  (void)pzErrMsg;
-  SQLITE_EXTENSION_INIT2(pApi);
-  return sqlite3CsvInit(db);
+  return sqlite3CsvInitBody(db, pzErrMsg, pApi);
 }
 #endif
 ```
 
-At this stage, the patched CSV source can still be built as an ordinary loadable extension against SQLite's public headers. On Windows, the wrapper carries `__declspec(dllexport)`. The separate bundling step below prepares the copy for inclusion in `sqlite3.c` and removes its public-header includes. Use the header-bearing copy for a standalone build.
+With `SQLITE_CORE` defined, the dispatcher calls `sqlite3CsvInit(db)`. The wrapper passes the address of a local error pointer and a null API-table pointer to the private function. It frees any SQLite-allocated diagnostic and returns the status to the dispatcher. Here “static” describes how the extension is linked. The core entry point has external linkage. Only the shared helper is declared `static`.
 
-The wrapper discards the loader's `pzErrMsg`. If the patched body still mentions that parameter, the script can supply a local `char **pzErrMsg = 0;`. In [Series][series-source], the version check tests that pointer before writing a diagnostic, so the converted body skips that branch. A body that writes through the pointer unconditionally needs a custom adapter. Check for other uses of `pApi` as well. The generated wrapper preserves the entry-point interface but can change error handling.
+In a loadable build, the exported `sqlite3_csv_init` forwards all three arguments, including the loader's error pointer. [Series][series-source] illustrates why this matters. Its version check can write an allocated diagnostic through `pzErrMsg` if the SQLite version is too old. The core wrapper supplies a valid address for that diagnostic, and the loadable wrapper passes the caller's address through unchanged.
+
+#### API setup and loadable builds
+
+The patcher leaves CSV's public-header setup in place.
+
+```c
+#include <sqlite3ext.h>
+SQLITE_EXTENSION_INIT1
+```
+
+With virtual tables enabled, the private function sets up the SQLite API and registers the CSV module. The patcher preserves the original body, including comments, conditional code and unused-parameter casts. It also preserves registration calls that share a line with the API setup.
+
+```c
+SQLITE_EXTENSION_INIT2(pApi);
+rc = sqlite3_create_module(db, "csv", &CsvModule, 0);
+```
+
+In a loadable build, [`sqlite3ext.h`][ext-header] defines `SQLITE_EXTENSION_INIT1` to declare the API-table pointer and `SQLITE_EXTENSION_INIT2(pApi)` to initialize it. Under `SQLITE_CORE`, the first macro expands to nothing and the second to `(void)pApi;`. The registration call uses SQLite's own functions directly.
+
+To compile the loadable form, save a copy at this stage. The [bundler](#sqlite-public-headers) subsequently replaces the public-header includes with comments for inclusion in `sqlite3.c`.
+
+#### Which entry points can be converted?
+
+The [`inspect_module` procedure][patcher] looks for function definitions. It accepts a conventional loadable entry point, a core initializer such as `int sqlite3SampleInit(sqlite3 *db)`, or a matching pair. A core initializer can be registered directly. The loadable entry point must declare three distinct parameter names with the types in the order shown below. For example, `err` and `api` work in place of `pzErrMsg` and `pApi`.
+
+```c
+int sqlite3_sample_init(sqlite3 *db, char **err, const sqlite3_api_routines *api)
+```
+
+For a source with only a loadable entry point, include `sqlite3ext.h` and use `SQLITE_EXTENSION_INIT1` at file scope before the definition. Both quoted and angle-bracket includes work. The macro can follow an intervening directive such as the `#endif` in [`prefixes.c`][prefixes-source]. Call `SQLITE_EXTENSION_INIT2(api)` exactly once in the body. An unused-argument cast such as `(void)api;` is allowed. Direct use of the API table requires a dedicated adapter because the core wrapper passes a null pointer.
+
+The scanner joins continued lines and ignores prototypes, comments, literals and preprocessing directives when locating definitions. It recognizes the usual Windows export block but does not evaluate `#if` conditions. Competing definitions in different branches can therefore be ambiguous. Use an adapter for alternative definitions or custom calling conventions. Keep the generated identifiers `sqlite3SampleInit` and `sqlite3SampleInitBody` free of conflicts with functions and macros.
+
+#### How the patcher derives guard names
+
+The patcher derives `SQLITE_ENABLE_<NAME>` from the initializer. For a loader such as `sqlite3_csv_init`, it uppercases the stem `csv` to obtain `SQLITE_ENABLE_CSV`. In [the stock selection][stock], `rot13.c` defines `sqlite3_rot_init` and needs `SQLITE_ENABLE_ROT`. Likewise, `sha1.c` defines `sqlite3_sha_init` and needs `SQLITE_ENABLE_SHA`. When a file defines a matching pair of entry points, the loadable name determines the guard.
+
+For a core initializer alone, the patcher inserts underscores at lowercase-to-uppercase transitions in its CamelCase name. A hypothetical file containing only `sqlite3StmtVtabInit` would yield `SQLITE_ENABLE_STMT_VTAB`.
+
+SQLite's actual [`stmt.c`][stmt-source] also defines `sqlite3_stmt_init`. Its loader yields the stem `Stmt` and its core initializer yields `StmtVtab`. The patcher stops with `mismatched loader and core initializers`. SQLite already [includes `stmt.c`][amalgamator] in the amalgamation. Use SQLite's own `SQLITE_ENABLE_STMTVTAB` guard in [`main.c`][main-c] for this module.
 
 #### Avoiding collisions between `sqlite3.c` and `shell.c`
 
-What happens when `sqlite3.c` and `shell.c` both include the same module? If the same patched file is compiled both inside `sqlite3.c` and separately without `SQLITE_CORE`, both copies would otherwise define the same external initializer. The script inserts a conditional alias immediately before the initializer.
+In the converted CSV and Series sources, `#ifdef SQLITE_CORE` selects one of the two entry points. Neither file needs a standalone alias. A module that already exposes a core initializer outside such a guard can define the same external symbol in two translation units. To give the non-core copy a distinct name, the patcher inserts a conditional alias. The [adapted Vec1 source](#from-the-upstream-entry-points-to-one-dispatcher-call) provides an example.
 
 ```c
 #ifndef SQLITE_CORE
-# define sqlite3CsvInit sqlite3CsvInit_Standalone
+# define sqlite3Vec1Init sqlite3Vec1Init_Standalone
 #endif
 ```
 
-The initializer keeps its normal name when compiled as part of the SQLite core. A separately compiled copy receives a distinct symbol name. The SQLite core defines `SQLITE_CORE`. Compiling a source into the shell generally leaves that macro undefined.
+The harness compiles Vec1 with `SQLITE_CORE`, so the symbol remains `sqlite3Vec1Init`. The alias would apply to a separately compiled copy without that definition.
 
-[SQLite's shell generator][shell-generator] reads the originals from `ext/misc`. The [shell source][shell-inputs] supplies its own definitions of `SQLITE_EXTENSION_INIT1` and `SQLITE_EXTENSION_INIT2`. The harness patches only the copies in `tsrc`, so the stock shell never sees the alias.
-
-Series illustrates the overlap. The core dispatcher calls `sqlite3SeriesInit(db)`. The [shell later calls][shell-register] its own `sqlite3_series_init(db, 0, 0)`. The two C symbols are distinct, yet either path can make `generate_series` available. CSV illustrates the transformation above and is absent from the stock shell's own list. The [library check](#checking-stock-modules-in-a-library-connection) distinguishes these cases.
+SQL names can overlap even when the C symbols are distinct. [SQLite's shell generator][shell-generator] reads the original `ext/misc` files. The [shell source][shell] supplies its own `SQLITE_EXTENSION_INIT1` and `SQLITE_EXTENSION_INIT2` definitions. In a build with Series, the core dispatcher calls `sqlite3SeriesInit(db)` and the shell's `open_db()` later calls `sqlite3_series_init(p->db, 0, 0)`. Either path can make `generate_series` available. CSV is absent from the stock shell's own list. The [library check](#checking-stock-modules-in-a-library-connection) isolates the dispatcher's contribution.
 
 ### Repeating the patch
 
-Rerunning the patcher on the same staged inputs before bundling regenerates `misc_ext_init.c` with identical contents. The patcher recognizes the converted initializer, conditional header block and collision alias. It reuses the existing wrapper.
+Rerunning the patcher on the same staged CSV and Series files before bundling leaves both sources and `misc_ext_init.c` byte-for-byte unchanged. The patcher recognizes the matching entry points and reuses the private bodies.
 
 Successive runs can process different groups of files. For each declaration in `misc_ext_init.c`, the patcher reads the staged source name and the original guard. Preserving the guard matters for names containing digits. For example, `sqlite3Json2TextInit` alone cannot tell the patcher whether the guard was `SQLITE_ENABLE_JSON2_TEXT` or `SQLITE_ENABLE_JSON2TEXT`.
 
-Before writing any files, the [patcher][registry-check] checks the current group against itself and earlier registrations. A repeated source with the same initializer and guard contributes one entry. If two sources claim the same initializer or guard, the patcher stops and reports both sources, symbols and guards. It reserves `sqlite3ExtraAutoExtInit` for the dispatcher itself.
+Before installing any edits, [`load_existing_registry`][patcher] verifies that the dispatcher's guarded calls and name fragments agree with its declarations. It also accepts a file consisting solely of complete guarded declarations without source comments. Such a declaration has no known owner, so the patcher cannot verify a retry that claims its symbol or guard.
 
-The patcher regenerates all three blocks in the same sorted order. Adding Series on a second pass retains the CSV entry. To remove registrations between configurations, start with a clean staging tree. [Patcher implementation][patcher]
+For each input, `prepare_module` checks the definition and any expected guard. It inspects a proposed conversion again to verify that it yields the same registration without further edits. A retry must match the staged source, initializer and guard. If two sources claim the same initializer or guard, the patcher reports the conflict and stops. It reserves `sqlite3ExtraAutoExtInit` for the dispatcher.
+
+The patcher validates the whole group before writing any replacements. Adding Series on a second pass retains the CSV entry. To remove registrations between configurations, start with a clean staging tree.
 
 ### Patching CSV and Series in isolation
 
@@ -313,7 +268,7 @@ type misc_ext_init.c
 popd
 ```
 
-Compare `misc_ext_init.c` with the [CSV and Series dispatcher](#dispatcher-generation). Check the declarations, guarded calls and name fragments for both CSV and Series. In each patched source, locate the core definition and its non-core wrapper. Save header-bearing copies now if you want to test the loadable forms.
+Compare `misc_ext_init.c` with the [CSV and Series dispatcher](#dispatcher-generation). Check the declarations, guarded calls and name fragments for both modules. In `csv.c`, locate `sqlite3CsvInit`, `sqlite3_csv_init` and `sqlite3CsvInitBody`. Find the corresponding wrappers and private body in `series.c`. Save both header-bearing copies now if you want to test the loadable forms.
 
 In the same CMD session, expand the local includes in place.
 
@@ -327,37 +282,58 @@ Inspect the public-header replacement comments in `%PAIR%\tsrc\csv.c` and `%PAIR
 
 ### Checks before adopting a module
 
-The patcher can warn about a missing file or an unrecognized initializer, skip that input and still exit successfully. The bundler rejects a missing command-line target. Check the following before relying on the build.
+A missing file, an unsupported initializer or a mismatch under `--expect-guards` makes the patcher return a nonzero status. The bundler also rejects a missing command-line target. After a successful run, verify the result at three levels.
 
-1. Inspect the staged source for one matching core definition and, for a converted module, one non-core wrapper. Compare the registration calls and their return handling with the original. Check that the body works without the loader arguments.
+1. Inspect the core entry point and, for a converted module, the loadable wrapper and shared body. Compare the registration calls and error handling with the original. Check that the body works with a null API-table pointer in the core build.
 2. Verify that the dispatcher calls each intended initializer exactly once. Compare the guard on the declaration, call and list entry with the compiler definition.
 3. Compile the selected configuration and exercise the SQL interface through a fresh library connection. If the loadable form matters, test a copy saved before bundling too.
 
 ### Applying the CSV method to your own extension
 
-To include an ordinary extension in `sqlite3.c`, put `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat` and enable `USE_EXTRAS=1`. Follow the [MSVC hook conventions][hook-contract] and the [InfoSchema hook][hook-example] for staging and build settings. InfoSchema already has a core initializer. For a loadable entry point, first [check whether the patcher can convert its signature](#which-entry-points-can-be-converted).
+To include an ordinary extension in `sqlite3.c`, put `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat` and enable `USE_EXTRAS=1`. Follow the [MSVC hook conventions][hook-contract]. The [InfoSchema hook][infoschema-hook] stages a module that already has a core initializer. For a loader, first [check its signature and API setup](#which-entry-points-can-be-converted).
 
 Choose a distinct initializer and guard for each extension. Two modules exporting `sqlite3_extension_init` both yield `sqlite3ExtensionInit` and `SQLITE_ENABLE_EXTENSION`, even if their filenames differ. Give the staged entry points [module-specific names](https://www.sqlite.org/loadext.html) before conversion or use a dedicated adapter such as [the one for Vec1](#from-the-upstream-entry-points-to-one-dispatcher-call).
 
-1. Copy the source and its local dependencies into `%TSRC%`. Change to that directory and run the patcher on the entry-point file.
-2. [Inspect the definition](#checks-before-adopting-a-module) in the patched file and the corresponding guard and call in `misc_ext_init.c`. Run the bundler on the source to expand local includes.
-3. Append the compiler definition for the guard to `OPT_XTRA` and the prepared C file’s path to `EXTRA_SRC`. For CSV, the definition is `-DSQLITE_ENABLE_CSV`. Preserve earlier hooks' contributions and leave the updated variables in the driver's environment. The driver [places the dispatcher](#combined-source-preparation-sequence).
-4. Build from a clean base. On a fresh connection, use the [plain library client](#building-a-client-for-the-packaged-libraries) to call a function or query a virtual table supplied by your extension.
+For example, suppose `demo.c` sits beside the driver and defines `sqlite3_demo_init`. The hook below opts in when the caller sets `SQLITE_ENABLE_DEMO=1`. If the module has local dependencies, stage those files under their include names in `%TSRC%` before calling [`stage_sources.bat`][stage].
+
+```cmd
+@echo off
+if not "%SQLITE_ENABLE_DEMO%"=="1" exit /b 0
+call "%TOOLDIR%\stage_sources.bat" "%~nx0" DEMO "%PROJDIR%\demo.c"
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+exit /b 0
+```
+
+The helper takes the hook filename as the owner and `DEMO` as the expected guard suffix. On success, it appends `-DSQLITE_ENABLE_DEMO` to `OPT_XTRA` and the staged source path to `EXTRA_SRC`. Preserve the caller's settings and earlier hooks' contributions. The driver [places the dispatcher](#combined-source-preparation-sequence).
+
+Build from a clean base and [inspect the definition and dispatcher](#checks-before-adopting-a-module). On a fresh connection, use the [plain library client](#building-a-client-for-the-packaged-libraries) to call a function or query a virtual table supplied by the extension.
 
 ## 4. Bundling and source order
 
+The `sqlite3.c` rule in [`Makefile.msc`][makefile] passes `$(EXTRA_SRC)` to the amalgamation generator after its regular arguments. [`mksqlite3c.tcl`][amalgamator] processes the stock source list first, then appends the extra files in argument order. Its `copy_file_verbatim` routine trims trailing whitespace and emits file-boundary comments, leaving C include directives for the compiler.
+
+### Staging sources for the amalgamation
+
+After NMake prepares `out\build\tsrc`, the [driver][build-script] and the hooks for amalgamated extensions call [`tool\stage_sources.bat`][stage] once per group of entry points. The first argument identifies the owner (`ext/misc` for the stock group or `%~nx0` for a hook). Each remaining pair gives a guard suffix and its source path. For example, `ROT "rot13.c"` pairs `SQLITE_ENABLE_ROT` with the module that defines `sqlite3_rot_init`.
+
+The helper runs three Tcl tools in sequence with SQLite's `out\build\jimsh0.exe`.
+
+1. **Copy.** [`copy_here.tcl`][copy-here] receives `--files-to "%TSRC%" --owner "%OWNER%"` and the literal source paths. Before copying, it reserves the group's basenames in `tsrc\.extension-owners`. This protects SQLite's own files, other extensions' sources and the reserved dispatcher name `misc_ext_init.c`. A retry must identify the same owner and original source path.
+2. **Patch.** From `tsrc`, [`patch_sqlite_misc_autoext.tcl`][patcher] receives `--expect-guards` followed by the guard and staged filename pairs. Each expected suffix must match the initializer in that particular file. For example, pairing `CSV` with `decimal.c` stops the group before the patcher installs any edits.
+3. **Bundle.** [`bundle_extra_src.tcl`][bundler] expands local includes in the prepared sources. Only after this step succeeds does the batch helper append the guard definitions to the caller's `OPT_XTRA` and the staged file paths to `EXTRA_SRC`.
+
+A failed step stops the build and propagates the exit status. Files already copied, ownership reservations and earlier successful groups can remain in place. For a change of ownership or configuration, follow the [rebuild procedure](#rebuilding-after-a-change).
+
 ### Expanding local includes with `bundle_extra_src.tcl`
 
-The bundler prepares sources that depend on local headers or auxiliary C files.
-
-Extra sources are inserted into the amalgamation as individual source bodies. A module may still contain local includes of this form.
+An extension can depend on private headers or auxiliary C files. Suppose a module contains these directives.
 
 ```c
 #include "decimal.h"
 #include "some_internal_helper.c"
 ```
 
-Those files must be available when the compiler reaches the appended source. An extension may also depend on the order in which their declarations and definitions become visible.
+Before calling the staging helper, copy the local dependencies into `tsrc` under the names used in those directives. The bundler expands them in place. The compiler still needs any external headers left in the source.
 
 #### Complete include-graph validation
 
@@ -395,23 +371,26 @@ They are replaced with the comment `/* bundle_extra_src: sqlite public header al
 
 #### File boundaries and repeated includes
 
-Expanded files are surrounded by amalgamator-style comments.
+Suppose `helper.h` contains `#pragma once` followed by a structure definition. The bundler surrounds the embedded copy with file-boundary comments and a guard.
 
 ```c
 /************** Begin file helper.h ******************************************/
-/* contents */
+#ifndef SQLITE_BUNDLE_ONCE_helper_00002Eh
+#define SQLITE_BUNDLE_ONCE_helper_00002Eh 1
+struct Item { int id; };
+#endif
 /************** End of helper.h **********************************************/
 ```
 
-The boundary comments identify the original files in the generated amalgamation. A literal `#pragma once` becomes a comment in the embedded copy. The source header keeps its own pragma.
+The source header retains its pragma. In [`bundle_extra_src.tcl`][bundler], `once_guard` derives the guard name from the normalized path relative to `tsrc`. The period in `helper.h` becomes `_00002E`. The `expanded_file_data` procedure emits the `#define` at the pragma site.
 
-Expansion takes place at every include site. If two headers include a common header protected only by `#pragma once`, both copies of its definitions can reach the compiler. A repeated structure definition, for example, will fail to compile even though the graph was acyclic. Use conventional macro guards for shared headers and arrange for each implementation file to be included once.
+If the first inclusion is inside `#if 0`, it leaves the guard undefined. Two other headers can then include `helper.h` and compile successfully. The first active copy defines the structure, and the second skips it. Independent source groups use the same guard for the same header. Conventional include guards also remain effective. Repeating an unguarded definition can still cause a compilation error, so include each implementation file only once. The include graph must still be acyclic.
 
 #### File preservation and replacement
 
 The script preserves bytes outside the replaced directives, including mixed line endings and the final-newline state. Lines inserted at an include site use that directive's line ending.
 
-The bundler validates the complete graph up front and rewrites only files whose contents change. The [shared file helper][file-utils] stages each replacement independently, including the dispatcher written by the patcher. It reserves a numbered temporary sibling with exclusive creation, so it works with a bootstrap Jim that lacks `pid`. The writer closes the temporary file before installing it.
+The bundler rewrites only files whose contents change. The copy tool, patcher, bundler and Vec1 adapter all load [`file_utils.tcl`][file-utils] from their own directory. Keep the helper beside them. It stages each replacement independently, including the dispatcher written by the patcher. It reserves a numbered temporary sibling with exclusive creation, so it works with a bootstrap Jim that lacks `pid`. The writer closes the temporary file before installing it.
 
 Under Jim Tcl on Windows, the writer first moves the original to a backup. A successful installation removes the backup. If installation fails, the writer tries to restore the original. If restoration also fails, recover the backup at the reported path before retrying. Other supported environments use a forced rename of the staged file.
 
@@ -421,12 +400,12 @@ The bundler sends tracing to stderr by default. Set `BUNDLE_EXTRA_SRC_TRACE=0` t
 
 ### Combined source-preparation sequence
 
-Even when both extension groups are off, a normal MSVC build requests `.target_source`. The [diagnostic targets][msvc-diagnostics] `env`, `tcl-test` and `tcl-env` exit before source preparation. Two group switches control the extension stages. See the [configuration matrix](#which-files-go-where) for the final inputs.
+Even with both extension groups off, a normal MSVC build requests `.target_source`. The [diagnostic targets][build-script] `env`, `tcl-test` and `tcl-env` exit before source preparation. The two group switches determine which steps follow.
 
-1. **Stock stage (`SQLITE_EXTRA=1`).** Copy the 15 selected `ext/misc` files into `tsrc` with SQLite's `tool/cp.tcl`. Stage any local headers and helper sources under the names used by their include directives. Run `patch_sqlite_misc_autoext.tcl` on the staged entry points while the original header prologues are available. Then run `bundle_extra_src.tcl` to inline local dependencies. Append the prepared stock sources followed by `misc_ext_init.c` to `EXTRA_SRC`. Set `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` and the selected stock guards in `OPT_XTRA`.
-2. **Extension hooks (`USE_EXTRAS=1`).** The driver calls the [sibling hooks](#how-the-msvc-driver-discovers-hooks). Each enabled hook registers its initializer with the patcher. Amalgamated hooks append prepared source paths to `EXTRA_SRC`. Static hooks such as [Vec1](#5-static-vec1-integration) contribute object names and makefile fragments. With the stock stage off, the driver prepends `misc_ext_init.c` and sets `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` if either type of hook contributed build inputs.
+1. **Stock stage (`SQLITE_EXTRA=1`).** In [`:EXTRA_SRC_STOCK`][build-script], the driver changes to `out\sqlite\ext\misc` and passes the 15 selected modules to [the staging helper](#staging-sources-for-the-amalgamation). It then appends `misc_ext_init.c` after the stock files in `EXTRA_SRC` and defines `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` in `OPT_XTRA`.
+2. **Extension hooks (`USE_EXTRAS=1`).** The driver calls the [sibling hooks](#how-the-msvc-driver-discovers-hooks). Each enabled hook adds its initializer to the same dispatcher. Amalgamated hooks stage their sources in turn. Static hooks such as [Vec1](#5-static-vec1-integration) supply objects and makefile fragments. If the stock stage is off and either `EXTRA_SRC` or `STATIC_EXTRA` is defined after the hooks return, the driver prepends `misc_ext_init.c` to `EXTRA_SRC` and defines the dispatcher macro.
 
-`EXTRA_SRC` controls which definitions each source can see. The patcher sorts the [dispatcher calls](#dispatcher-generation) alphabetically by initializer name, independently of source order.
+The order in `EXTRA_SRC` determines which definitions are visible to later files at compile time. The [dispatcher](#dispatcher-generation) orders the calls by initializer stem, independently of source and hook order. For example, the stem `Foo` sorts before `FooBar`, so `sqlite3FooInit` runs before `sqlite3FooBarInit`.
 
 Two extensions need definitions from earlier files in the amalgamation.
 
@@ -437,7 +416,7 @@ Vec1 has a link-time dependency. Under `SQLITE_ENABLE_VEC1`, `misc_ext_init.c` d
 
 ### How the MSVC driver discovers hooks
 
-With `USE_EXTRAS=1`, [the driver][static-driver] calls each sibling file matching `sqlite_ext_*` without arguments. The pattern matches any file extension, so give backups and documentation a different prefix. Each [extension hook][hooks] checks its own switch before extending the caller's build settings. The [configuration table](#which-files-go-where) shows the resulting inputs.
+With `USE_EXTRAS=1`, [`:EXTRA_SRC_THIRD`][build-script] calls each sibling file matching `sqlite_ext_*` without arguments. The pattern matches any file extension, so give backups and documentation a different prefix. Each [extension hook][hooks] checks its own switch before extending the caller's build settings. The [configuration matrix](#which-files-go-where) shows the resulting inputs.
 
 ### InfoSchema and the compiled extension list
 
@@ -456,7 +435,7 @@ ORDER BY name;
 
 The rows are `csv`, `fts5`, `infoschema` and `series`. SQLite initializes FTS5 itself. The dispatcher makes no extra call for it. Loading another extension at runtime leaves the list unchanged. [Registry construction in InfoSchema][registry-example]
 
-The [normal NMake configuration][nmake-features] enables several of those eight built-ins. InfoSchema applies its own compile-time checks to decide which names to add. For example, SQLite [initializes ICU][builtins] when either `SQLITE_ENABLE_ICU` or `SQLITE_ENABLE_ICU_COLLATIONS` is defined. [InfoSchema][inventory-src] adds `icu` for `SQLITE_ENABLE_ICU`. The standard MSVC build with `USE_ICU=1` [defines that macro][icu-flag] and the harness adds `SQLITE_ENABLE_ICU_COLLATIONS`. A custom build with only the latter can initialize ICU without listing `icu`.
+The [normal NMake configuration][makefile] enables several of those eight built-ins. InfoSchema applies its own compile-time checks to decide which names to add. For example, SQLite [initializes ICU][main-c] when either `SQLITE_ENABLE_ICU` or `SQLITE_ENABLE_ICU_COLLATIONS` is defined. [InfoSchema][infoschema-src] adds `icu` for `SQLITE_ENABLE_ICU`. The standard MSVC build with `USE_ICU=1` [defines that macro][makefile] and the harness adds `SQLITE_ENABLE_ICU_COLLATIONS`. A custom build with only the latter can initialize ICU without listing `icu`.
 
 If the generator supplies a complete array, the resulting JSON can be malformed. Check the cached `out\cache\SQLiteInfoSchema\src\infoschema.c` and regenerate `misc_ext_init.c` with the matching patcher in a clean staging tree. [Build compatibility][registry-build]
 
@@ -479,11 +458,13 @@ Each build targets one architecture. For example, the dual x64 build contains tw
 
 ### From the upstream entry points to one dispatcher call
 
-Upstream provides `sqlite3_extension_init` for dynamic loading and, under `VEC1_STATIC`, `sqlite3_vec1_extra_init(const char *z)` for registration through `sqlite3_auto_extension()`. Neither has the one-argument connection signature the harness needs. The [adapter][vec-adapter] checks the expected upstream layout, replaces that final block in a staged copy and leaves the scalar and AVX2 implementation code in place. If the expected code has changed, staging stops for review.
+[Upstream Vec1][vec-upstream] defines `sqlite3_extension_init` for dynamic loading. Under `VEC1_STATIC` it also defines `sqlite3_vec1_extra_init(const char *z)`, which calls `sqlite3_auto_extension()`. Neither has the one-argument connection signature the built-in list requires.
 
-Order matters here. The generic patcher looks for a dynamic entry point first. Simply appending `sqlite3Vec1Init` would leave the [generic `sqlite3_extension_init` match](#applying-the-csv-method-to-your-own-extension) intact. The hook therefore gives `patch_sqlite_vec1.tcl` the upstream file and a separate `tsrc\vec1.c` destination **before** running the generic patcher. Always start from the original. Applying the adapter to an already adapted copy fails its layout check. SQLite's separate [`vec1.dll` target][vec-dynamic] builds the loadable form.
+Why not just append `sqlite3Vec1Init(sqlite3 *db)`? Both upstream names match the generic patcher's `sqlite3_<name>_init` pattern. The scanner sees both definitions before it checks the parameter types, even across conditional branches. Appending the function leaves both definitions in place and produces `ambiguous loadable initializers`.
 
-The new entry point appears **after** the upstream macro that redirects `initExtension` in the scalar half of a dual build. The adapter emits the following block before the generic patcher adds its alias.
+The [MSVC hook][vec-msvc-hook] first runs [`patch_sqlite_vec1.tcl`][vec-adapter] on the original `ext\vec1\vec1.c`. The adapter checks the upstream layout and replaces the final initialization block in memory, retaining the scalar and AVX2 implementations. It then uses `--owner "%~nx0"` to reserve `tsrc\vec1.c` before writing the staged copy. An unexpected layout or an already adapted input fails the check. SQLite's separate [`vec1.dll` target][makefile] builds the loadable form.
+
+The adapter places the new entry point **after** the macro that redirects `initExtension` in the scalar half of a dual build. This is the block before the generic patcher adds the [standalone alias](#avoiding-collisions-between-sqlite3c-and-shellc).
 
 ```c
 #if !defined(VEC1SIMD) || VEC1SIMD==SCALAR
@@ -498,19 +479,19 @@ int sqlite3Vec1Init(sqlite3 *db){
 #endif
 ```
 
-The [upstream selector][vec-dispatch] explains why the same expression works in both builds.
+The [upstream selector][vec-upstream] explains why the same expression works in both builds.
 
 1. With `VEC1SIMD` undefined, `initExtension` names the local scalar implementation.
 2. With `VEC1SIMD=SCALAR`, the preprocessor redirects the new call to `initMultiExtension`. The earlier call inside that selector appears before the macro definition, so its fallback still calls the local scalar implementation without recursing.
 3. With `VEC1SIMD=AVX2`, the other object defines `sqlite3Vec1InitAVX2`. The selector calls this bridge when the optimized instructions are usable. The bridge calls the implementation compiled in its own translation unit.
 
-The generic patcher emits one call to `sqlite3Vec1Init` guarded by `SQLITE_ENABLE_VEC1`. On each connection, the initializer returns a SQLite status code through `sqlite3ExtraAutoExtInit`. InfoSchema lists `vec1` once when enabled, regardless of which implementation runs.
+From `tsrc`, the hook runs the generic patcher with `--expect-guards VEC1 vec1.c`. It emits one call to `sqlite3Vec1Init` under `SQLITE_ENABLE_VEC1`. If the initializer fails, the dispatcher returns its error code to SQLite. InfoSchema lists `vec1` once when enabled, regardless of which implementation runs.
 
 In a dual build, the compiled selector checks the host at runtime. The optimized code uses fused multiply-add (FMA) instructions, so the adapter requires both AVX2 and FMA. The MSVC version checks CPU features and whether the operating system enables XMM/YMM register state.
 
 ### Compilation and linkage
 
-The [MSVC hook][vec-msvc-hook] stages Vec1 with [`patch_sqlite_vec1.tcl`][vec-adapter], then runs the generic patcher to register its initializer. It skips include bundling and keeps `vec1.c` out of `EXTRA_SRC`. The dispatcher remains in the amalgamation.
+The hook skips include bundling for Vec1 and keeps `vec1.c` out of `EXTRA_SRC`. The dispatcher remains in the amalgamation. The [NMake fragment][vec-msc] compiles the staged source once or twice according to the selected mode.
 
 | Mode | MSVC object | Additional definitions and flags |
 | --- | --- | --- |
@@ -526,13 +507,13 @@ When recompiling the generated `sqlite3.c` yourself, retain the original compile
 
 ### Optional comparison with the Linux build
 
-The [GCC driver][gcc-guide] sources sibling `sqlite_ext_*.sh` files in filename order after selecting the `ext/misc` modules. Each [hook][gcc-hooks] checks prerequisites and registers sources and SQL checks. The [Vec1 hook][vec-gcc-hook] uses `$CC -dumpmachine` to detect the compiler target. It defaults to dual mode on x86 and x86-64 and to scalar elsewhere, rejecting explicit AVX2 requests on other targets.
+The [Linux/GCC harness][gcc-guide] uses the same dispatcher. In [`sqlite_build.sh`][gcc-driver], `collect_extensions` selects the stock `ext/misc` modules first. With `USE_EXTRAS=1`, it then sources sibling `sqlite_ext_*.sh` files in filename order. Each [hook][gcc-hooks] checks prerequisites and registers sources and SQL checks. The [Vec1 hook][vec-gcc-hook] uses `$CC -dumpmachine` to detect the compiler target. It defaults to dual mode on x86 and x86-64 and to scalar elsewhere, rejecting explicit AVX2 requests on other targets.
 
-The hook registers a preparation callback and puts `vec1.c` in `separate_names`. When staging sources, the driver uses system Tcl or builds SQLite's Jim. It [runs the callbacks][gcc-verify], patches both groups together, checks each guard and bundles only the amalgamated sources. It [places the dispatcher][gcc-assemble] between the `ext/misc` and project sources in `EXTRA_SRC`, or first when only hooks contribute.
+The hook registers a preparation callback and adds `vec1.c` to `separate_names`. For selected extensions, `prepare_target_sources` checks staged paths and reserves the names. When staging is needed, it uses system Tcl or builds SQLite's Jim, runs the callbacks, checks each guard while patching both groups together and bundles only the amalgamated sources. When reusing the staged files, it verifies that they are private to the build. In `EXTRA_SRC`, `finalize_extension_list` places the dispatcher between the stock and project sources, or first when only hooks contribute.
 
 The [Vec1 recipes][vec-mk] use the same definitions as MSVC for each mode and add `-fPIC`. Each object depends on the staged `vec1.c` and generated `sqlite3.h`. A dual build uses `vec1-dispatch.o` and `vec1-avx2.o`. Only the latter gets `-mavx2 -mfma`. A scalar-only build uses `vec1-only.o`. The selector uses GCC's CPU feature built-ins. Keep `-mavx2`, `-mfma` and `-march=native` out of global `CFLAGS` so the baseline remains portable.
 
-The hook [registers `vec1.mk` and `VEC1_OBJS`][gcc-register]. [GNU Make][gcc-invoke] reads SQLite's configured `Makefile` first, followed by `vec1.mk`. The fragment adds object prerequisites to `libsqlite3.a`, `libsqlite3.so` and `sqlite3`. The libraries receive the objects through target-specific `private LIBOBJ += $(VEC1_OBJS)`. The shell compiles `sqlite3.c` directly and receives the objects through `private T.link += $(VEC1_OBJS)`. See the [Linux archive and runtime checks](#optional-linux-archive-and-runtime-checks).
+The hook calls [`add_static_rules`][gcc-register] to register `vec1.mk` and `VEC1_OBJS`. In [`compile_sqlite`][gcc-driver], GNU Make reads SQLite's configured `Makefile` first, followed by `vec1.mk`. The fragment adds object prerequisites to `libsqlite3.a`, `libsqlite3.so` and `sqlite3`. The libraries receive the objects through target-specific `private LIBOBJ += $(VEC1_OBJS)`. The shell compiles `sqlite3.c` directly and receives the objects through `private T.link += $(VEC1_OBJS)`. See the [Linux archive and runtime checks](#optional-linux-archive-and-runtime-checks).
 
 ## 6. The MSVC build pipeline
 
@@ -540,21 +521,25 @@ The [Windows/MSVC build guide][build-guide] covers prerequisites and presets for
 
 ### Before running the driver
 
-Run Windows commands in `cmd.exe` from the directory containing `sqlite_msbuild.bat`. Each build base needs its own copy of the harness and its sibling tools. Use a separate base for each configuration or architecture. Avoid spaces in the full path because upstream NMake recipes use unquoted paths. Avoid `!` because the driver uses delayed expansion. For a full build, activate a Conda installation with ICU matching the target architecture. The full preset selects every bundled extension hook. Use `sqlite_msbuild.bat` directly for a custom selection. [MSVC presets][presets]
+Run Windows commands in `cmd.exe` from the directory containing `sqlite_msbuild.bat`, unless a step specifies another directory. Give each configuration and architecture its own build base. Keep the sibling [`tool` directory][layout] intact. Even for a bare build, the driver locates that directory by looking for `patch_sqlite_misc_autoext.tcl`.
+
+Avoid spaces, `!` and `%` in the build path. Upstream NMake recipes use unquoted paths, and the driver uses delayed expansion. Under MSVC's bootstrap Jim, [`file_utils.tcl`][file-utils] rejects a redirected CMD directory listing path containing `!` or `%`. Use ordinary directories for staging. The tools check existing path components for reparse points, including directory junctions.
+
+For a full build, activate a Conda installation with ICU matching the target architecture. The [full preset][presets] selects every bundled extension hook. Use `sqlite_msbuild.bat` directly for a custom selection.
 
 > [!WARNING]
-> Check `where link.exe` before starting the build. In a recognized Conda/MSYS layout, [linker recovery][link-recovery] can rename a conflicting `Library\usr\bin\link.exe` to `link_.exe` outside the build base. Reserve `out\bin` for generated files. The [collector][collector] attempts to delete files directly under that directory before copying new binaries. Old headers and libraries can remain under `out\include` and `out\lib`. A child CMD isolates the launcher's variable assignments. Filesystem changes persist.
+> Check `where link.exe` before starting the build. In a recognized Conda/MSYS layout, [`:VERIFY_MS_LINKER`][msbuild] can rename a conflicting `Library\usr\bin\link.exe` to `link_.exe` outside the build base. Reserve `out\bin` for generated files. The driver's [`:COLLECT_BINARIES`][build-script] routine attempts to delete files directly under that directory before copying new binaries. Old headers and libraries can remain under `out\include` and `out\lib`. A child CMD isolates the launcher's variable assignments. Filesystem changes persist.
 
 > [!WARNING]
-> The [full MSVC launcher][full-launcher] forces `SQLITE_ENABLE_ENVIRON=1`, overriding an inherited `0`. Database views and triggers can then read the host process's environment variables through `infoschema_environ`. Those variables may contain credentials. InfoSchema marks the module `SQLITE_VTAB_INNOCUOUS`, so `trusted_schema=OFF` still permits that access. The same option enables `infoschema_sqlite_path()` and binary path reporting in `stats`. To omit environment access and path reporting, start in a clean build base, set `SQLITE_ENABLE_ENVIRON=0` and run `sqlite_msbuild.bat` directly with the desired switches. [Access implications][environment]
-
-Choose a [Windows build](#choosing-a-windows-build) before setting the switches. To keep the four amalgamated project extensions and exclude Vec1, use the [direct driver](#four-project-extensions-without-vec1).
+> The [full MSVC launcher][full-launcher] forces `SQLITE_ENABLE_ENVIRON=1`, overriding an inherited `0`. Database views and triggers can then read the host process's environment variables through `infoschema_environ`, even with [`trusted_schema=OFF`](#using-a-registered-virtual-table-in-a-view). Those variables may contain credentials. The same option enables `infoschema_sqlite_path()` and binary path reporting in `stats`. To omit [environment access][environment] and path reporting, start in a clean build base, set `SQLITE_ENABLE_ENVIRON=0` and run `sqlite_msbuild.bat` directly with the desired switches.
 
 ### Which files go where
 
-`SQLITE_EXTRA=1` selects 15 stock SQLite extensions from `ext/misc` and forces ZLIB on. Vec1, the 16th stock extension in the full build, comes from [`ext/vec1/vec1.c`][vec-upstream]. `USE_EXTRAS=1` runs the Vec1 hook and the four project hooks. Each hook can be disabled individually. If all hooks are disabled, `USE_EXTRAS=1` contributes nothing.
+`SQLITE_EXTRA=1` selects 15 stock SQLite extensions from `ext/misc` and forces ZLIB on. Vec1, the 16th stock extension in the full build, comes from [`ext/vec1/vec1.c`][vec-upstream]. `USE_EXTRAS=1` runs the Vec1 hook and the four project hooks. If all five are disabled, this stage contributes nothing.
 
-[`:BUILD_OPTIONS`][driver-options] clears `EXTRA_SRC`, `OPT_XTRA`, `STATIC_EXTRA` and `STATIC_RULES`. It preserves the caller's `TLIBS`. An enabled static hook sets `STATIC_EXTRA=1` to request the dispatcher. Leave this flag unset if no static hook contributes. The driver tests `if defined STATIC_EXTRA`, so even `0` would request the dispatcher.
+Each hook checks the value of its batch switch. For example, with `set "SQLITE_ENABLE_INFOSCHEMA=0"`, the [InfoSchema hook][infoschema-hook] skips staging the source and omits the compiler definition. The [generated C guards](#dispatcher-generation) use `#ifdef`, so defining a compiler macro to `0` would still select its initializer.
+
+[`:BUILD_OPTIONS`][build-script] clears `EXTRA_SRC`, `OPT_XTRA`, `STATIC_EXTRA` and `STATIC_RULES`. It preserves the caller's `TLIBS`. An enabled static hook sets `STATIC_EXTRA=1` to request the dispatcher. Leave this flag unset if no static hook contributes. The driver tests `if defined STATIC_EXTRA`, so even `0` would request the dispatcher.
 
 With `SQLITE_EXTRA=0`, set `SQLITE_ENABLE_REGEXPMATCHES=0` because RegexpMatches needs the stock `regexp.c`. With `USE_ICU=0`, set `SQLITE_ENABLE_ICUEX=0` as well. In the table, “project sources” are the files that the enabled project hooks add to the amalgamation.
 
@@ -569,57 +554,42 @@ With `SQLITE_EXTRA=0`, set `SQLITE_ENABLE_REGEXPMATCHES=0` because RegexpMatches
 | Amalgamated project sources and Vec1 | 0 | 1 | Vec1 and selected project hooks excluding RegexpMatches | `misc_ext_init.c`, project sources | `1` |
 | Full build | 1 | 1 | All four project hooks and Vec1 | `ext/misc` sources, `misc_ext_init.c`, project sources | `1` |
 
-When the stock stage is off, [the driver][static-driver] prepends `misc_ext_init.c` if either `EXTRA_SRC` or `STATIC_EXTRA` is defined. This is why a Vec1-only build includes exactly one extra source. The [`VEC1_AVX2` setting](#choosing-a-vec1-mode) selects the separately compiled objects.
+A Vec1-only build has exactly one entry in `EXTRA_SRC`, the dispatcher. The [`VEC1_AVX2` setting](#choosing-a-vec1-mode) selects the separately compiled objects.
 
 ### Build stages and artifacts
 
 1. Select the build switches and verify the MSVC toolchain and Windows SDK. The helper can activate an installed x64 toolchain. For x86, start in an initialized x86 Native Tools prompt.
 2. Download or reuse the SQLite source snapshot in `out\cache` and extract it into `out\sqlite`. When ZLIB is enabled, the harness builds or reuses it under `out\sqlite\compat\zlib`. The stock stage enables ZLIB for modules such as SQLAR. SQLite links `zlib.lib` statically by default. The collector also copies `zlib1.dll` if present.
-3. When ICU is enabled, stage its headers, import libraries and runtime DLLs in `out\sqlite\compat\icu` using the active Conda installation. On first use, the driver checks for `%CONDA_PREFIX%\python.exe` and `%CONDA_PREFIX%\Library\bin\icuinfo.exe`. It runs neither program. On subsequent builds, it can [revalidate and reuse the staged tree][icu-reuse] even if the active prefix has changed. On every ICU build, [preflight][icu-machine] checks that the active prefix's versioned `icuuc` DLLs match the target architecture. The staged tree can still supply a different ICU version.
-4. [Request `.target_source`][target-source] with the upstream makefile. Run the enabled [source-preparation stages](#combined-source-preparation-sequence) in order, using SQLite's generated Jim Tcl interpreter. The [four-module excerpt](#worked-excerpt-inside-the-driver--four-stock-modules) illustrates the stock stage.
+3. When ICU is enabled, stage its headers, import libraries and runtime DLLs in `out\sqlite\compat\icu` using the active Conda installation. On first use, the driver checks for `%CONDA_PREFIX%\python.exe` and `%CONDA_PREFIX%\Library\bin\icuinfo.exe`. It runs neither program. On subsequent builds, it can [revalidate and reuse the staged tree][build-script] even if the active prefix has changed. On every ICU build, [`:CHECK_ICU_MACHINE`][msbuild] checks that the active prefix's versioned `icuuc` DLLs match the target architecture. The staged tree can still supply a different ICU version.
+4. In [`:SQLITE_BUILD_INIT`][build-script], request `.target_source` from `out\build` with the upstream makefile. Run the enabled [source-preparation stages](#combined-source-preparation-sequence) in order, using SQLite's generated Jim Tcl interpreter. The [four-module excerpt](#worked-excerpt-inside-the-driver--four-stock-modules) illustrates the stock stage.
 5. In `out\build`, build the initial `sqlite3.def` and its prerequisite static library. Replace the export list, build the requested targets and regenerate the import library in the [production link steps](#how-nmake-links-the-static-objects).
 6. Collect the shell, SQLite DLL and available runtime DLLs in `out\bin`, the generated headers in `out\include`, `sqlite3.def` and the import library `sqlite3.lib` in `out\lib\import`, and the static library `libsqlite3.lib` in `out\lib\static`. Collection is best effort. A zero exit status does not guarantee that every copy succeeded. Check that the files your client uses are present and current. [Packaged artifacts][artifacts]
 
 #### Worked excerpt inside the driver — four stock modules
 
-This excerpt illustrates step 4 inside the initialized batch driver, after `.target_source`. It uses the harness paths and variables already in scope. The final command shows how the four staged modules reach NMake.
-
-The [production script][stock-stage] prepares all 15 modules in `MISC_EXT`, checks each helper's exit status and runs the extension hooks before the final build. The excerpt omits the production export replacement, import-library regeneration and artifact collection.
+This excerpt illustrates step 4 inside the initialized batch driver, after `.target_source`. It shows a reduced [`:EXTRA_SRC_STOCK`][build-script] with four of the 15 guard and source pairs. The paths and variables are already in scope.
 
 ```cmd
-set "MISC_EXT=csv.c decimal.c regexp.c series.c"
-set OPT_XTRA=%OPT_XTRA% ^
-    -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit ^
-    -DSQLITE_ENABLE_CSV ^
-    -DSQLITE_ENABLE_DECIMAL ^
-    -DSQLITE_ENABLE_REGEXP ^
-    -DSQLITE_ENABLE_SERIES
-
-cd /d "%SQLITEDIR%\ext\misc"
-"%TCLSH_CMD%" "%SQLITEDIR%\tool\cp.tcl" %MISC_EXT% "%TSRC%"
-
-cd /d "%TSRC%"
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" %MISC_EXT%
-"%TCLSH_CMD%" "%TOOLDIR%\bundle_extra_src.tcl" %MISC_EXT%
-
-set EXTRA_SRC=%EXTRA_SRC% ^
-    ""%TSRC%\csv.c"" ^
-    ""%TSRC%\decimal.c"" ^
-    ""%TSRC%\regexp.c"" ^
-    ""%TSRC%\series.c"" ^
-    ""%TSRC%\misc_ext_init.c""
-
-cd /d "%BUILDDIR%"
-nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%"
+cd /d "%SQLITEDIR%\ext\misc" || exit /b 1
+call "%TOOLDIR%\stage_sources.bat" "ext/misc" ^
+    CSV "csv.c" ^
+    DECIMAL "decimal.c" ^
+    REGEXP "regexp.c" ^
+    SERIES "series.c"
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+set "OPT_XTRA=%OPT_XTRA% -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit"
+set EXTRA_SRC=%EXTRA_SRC% ""%TSRC%\misc_ext_init.c""
 ```
+
+On success, [`stage_sources.bat`][stage] has added `-DSQLITE_ENABLE_CSV`, `-DSQLITE_ENABLE_DECIMAL`, `-DSQLITE_ENABLE_REGEXP` and `-DSQLITE_ENABLE_SERIES` to `OPT_XTRA`. The four staged C paths appear in `EXTRA_SRC` in the order supplied. The last two lines select the dispatcher and append its source. The driver then runs any enabled hooks before entering step 5.
 
 The full script also configures ordinary SQLite facilities independently of the registration mechanism, including `SESSION=1`, `RBU=1` and `API_ARMOR=1`. The build guide lists the [15 `ext/misc` modules and their compiler guards][stock].
 
 #### How NMake links the static objects
 
-In step 4, NMake reads only SQLite's `Makefile.msc` for `.target_source`. The driver then runs the selected preparation stages. Each enabled static hook supplies its inputs for step 5.
+In step 4, NMake reads only SQLite's `Makefile.msc` for `.target_source`. In step 5, [`:SQLITE_BUILD`][build-script] passes the complete `EXTRA_SRC` list and any extra makefiles to NMake. In the four-module example with hooks disabled, `STATIC_RULES` is empty. The table shows the inputs that the Vec1 hook adds when enabled.
 
-| Input | Action in the [Vec1 hook][vec-inputs] |
+| Input | Action in the [Vec1 hook][vec-msvc-hook] |
 | --- | --- |
 | Dispatcher | Set `STATIC_EXTRA=1` to request the [shared dispatcher](#which-files-go-where). |
 | Compiler guard | Append `-DSQLITE_ENABLE_VEC1` to `OPT_XTRA` so the dispatcher calls `sqlite3Vec1Init`. |
@@ -627,13 +597,23 @@ In step 4, NMake reads only SQLite's `Makefile.msc` for `.target_source`. The dr
 | Librarian and linker inputs | Append the selected objects with `set "TLIBS=%TLIBS% %VEC1_OBJS%"`, preserving the caller's inputs and earlier hooks' objects. |
 | NMake rules | Append the fragment with `set STATIC_RULES=%STATIC_RULES% /f "%TOOLDIR%\vec1.msc"`. Each static hook contributes its own `/f` argument. |
 
-[Both NMake calls][static-driver] in step 5 use `/f "%SQLITE_MAKEFILE%" %STATIC_RULES%`. SQLite's `Makefile.msc` comes first, so each fragment can use its target names and compiler macros. With no fragments, NMake reads only the upstream makefile.
+The driver changes back to `%BUILDDIR%` for the two NMake calls. SQLite's `Makefile.msc` comes first, so each fragment can use its target names and compiler macros. The excerpt shows the handoff, including the intervening export step and the caller's requested targets in `%*`.
 
-[`vec1.msc`][vec-msc] adds `$(VEC1_OBJS)` as prerequisites of `libsqlite3.lib`, `$(SQLITE3DLL)` and `$(SQLITE3EXE)` and supplies the object compilation recipes. These prerequisites tell NMake which objects to build first. The [librarian][archive-rule] and [both link commands][link-rules] receive the objects through `TLIBS`. The [normal shell build][shell-core] compiles its own copy of `sqlite3.c`, so adding the objects only to the archive would leave the shell's dispatcher calls unresolved.
+```cmd
+cd /d "%BUILDDIR%" || exit /b !ERRORLEVEL!
+nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% sqlite3.def
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+call :SQLITE_EXPORTS
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% %*
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+```
+
+[`vec1.msc`][vec-msc] adds `$(VEC1_OBJS)` as prerequisites of `libsqlite3.lib`, `$(SQLITE3DLL)` and `$(SQLITE3EXE)` and supplies the compilation recipes. These prerequisites tell NMake which objects to build first. In [`Makefile.msc`][makefile], the librarian and both link commands receive the objects through `TLIBS`. The normal shell build compiles its own copy of `sqlite3.c`, so adding the objects only to the archive would leave the shell's dispatcher calls unresolved.
 
 1. The first call requests `sqlite3.def`, which depends on `libsqlite3.lib`.
-2. [The driver][export-step] captures the output of `dumpbin /linkermember:2 libsqlite3.lib` and passes it to [`generate_exports.tcl`][export-tool]. If the generated list lacks `sqlite3_open`, the build stops. Otherwise, the driver replaces `sqlite3.def`.
-3. The second call receives the requested targets. The driver then [runs `lib.exe`][msvc-import] for the target architecture to recreate the DLL import library `sqlite3.lib`.
+2. [`:SQLITE_EXPORTS`][build-script] captures the output of `dumpbin /linkermember:2 libsqlite3.lib` and passes it to [`generate_exports.tcl`][export-tool]. If the generated list lacks `sqlite3_open`, the build stops. Otherwise, the driver replaces `sqlite3.def`. The SQLite forum discussion of [Windows exports with `EXTRA_SRC`][forum] explains why the build controls this list.
+3. The second call builds the requested targets. The driver then runs `lib.exe` for the target architecture to recreate the DLL import library `sqlite3.lib`.
 
 The integration covers the normal amalgamation, library and shell targets. Utility targets can have independent link commands. [Exports and import library][exports]
 
@@ -725,17 +705,17 @@ For a negative control, use a separate clean base and a fresh matching developer
 
 ### Rebuilding after a change
 
-When the [`.target_source` recipe][nmake-rule] runs, it recreates `tsrc`. If the stamp is up to date, requesting the target can leave the existing tree in place. Replacing `out\cache\sqlite.zip` alone also leaves a completed extraction in place. If an old snapshot lacks `ext\vec1\vec1.c`, refresh the archive and extracted tree together. If the adapter rejects a changed source layout, compare the new initialization and CPU-detection code with [the adapter's expected fragments][vec-adapter].
+When the [`.target_source` recipe][makefile] runs, it recreates `tsrc`. If the stamp is up to date, requesting the target can leave the existing tree in place. Replacing `out\cache\sqlite.zip` alone also leaves a completed extraction in place. If an old snapshot lacks `ext\vec1\vec1.c`, refresh the archive and extracted tree together. If the adapter rejects a changed source layout, compare the new initialization and CPU-detection code with [the adapter's expected fragments][vec-adapter].
 
-The [upstream NMake rule][nmake-rule] passes `$(EXTRA_SRC)` to the amalgamation generator as arguments. It omits those files from the prerequisites of `sqlite3.c`. A changed `tsrc\misc_ext_init.c` can therefore leave an old dispatcher in the amalgamation. Compiler switch changes can also leave old objects in place.
+The [upstream NMake rule][makefile] passes `$(EXTRA_SRC)` to the amalgamation generator as arguments. It omits those files from the prerequisites of `sqlite3.c`. A changed `tsrc\misc_ext_init.c` can therefore leave an old dispatcher in the amalgamation. Compiler switch changes can also leave old objects in place.
 
 - **Only a separately compiled implementation changed.** Rerun the driver. The extension's fragment tracks its source and header prerequisites and the targets that consume its objects.
 - **The dispatcher, an appended source or a bundled header changed in the same configuration.** Refresh the affected cached or extracted inputs, move `out\build` aside and rerun the driver. Edits made only in `tsrc` can be lost during staging. Check the regenerated `sqlite3.c` for the intended guard and call.
 - **Hook selection, architecture, compiler settings, dependencies or the SQLite snapshot changed.** Use a separate clean build base. To reset the same base, retain needed artifacts and move its generated `out` directory aside.
 
-With `sqlite_msbuild.bat clean`, the driver still builds and replaces `sqlite3.def` before forwarding `clean` to the last NMake invocation. SQLite's [clean rule][nmake-clean] removes the DEF file. The driver's [next `lib.exe /def` command][msvc-import] can then fail because its input is missing. The caches and staged dependencies remain, and an older package may still be present.
+With `sqlite_msbuild.bat clean`, the driver still builds and replaces `sqlite3.def` before forwarding `clean` to the last NMake invocation. SQLite's [clean rule][makefile] removes the DEF file. The driver's [next `lib.exe /def` command][build-script] can then fail because its input is missing. The caches and staged dependencies remain, and an older package may still be present.
 
-Record `sqlite_source_id()`, the harness and extension revisions, dependency versions, target, toolset and effective compiler options. The SQLite source ID alone cannot identify appended sources. [Recovery and reproducibility][recovery]
+The SQLite source ID alone cannot identify appended sources. When [recording a build][recovery], include the harness and extension sources, dependency versions, target, toolset and effective compiler options.
 
 ## 7. Verifying the build
 
@@ -751,12 +731,12 @@ Verify each binary you distribute on its own fresh connection. The shell, packag
 
 ### Checking the dispatcher and InfoSchema
 
-The [full Windows command](#full-windows-build) runs the shell once and closes its connection. Choose how to investigate before running the following SQL.
+The [full Windows command](#full-windows-build) closes its shell connection after printing the results. For the following SQL checks, choose a connection first.
 
 - **Reproduce the failure.** Start `out\bin\sqlite3.exe -init NUL -list -noheader :memory:` in the same prepared prompt and repeat the failing query. This opens a new connection with the same startup settings.
 - **Inspect one specific connection.** Include the probes before the failing statement in the original shell invocation, or run the whole sequence interactively from the outset. A later process cannot inspect a closed connection.
 
-For an exact check of the C identifier, compare the complete option string using binary collation. [SQLite's option comparison][option-match] ignores case and checks that the next character is outside the identifier. It accepts `sqlite3extraautoextinit` in the full build's `sqlite_compileoption_used()` query even though C distinguishes it from `sqlite3ExtraAutoExtInit`. The following query requires the literal spelling and should return `1`.
+For an exact check of the C identifier, compare the complete option string using binary collation. [SQLite's `sqlite3_compileoption_used()`][main-c] ignores case and checks that the next character is outside the identifier. It accepts `sqlite3extraautoextinit` in the full build's `sqlite_compileoption_used()` query even though C distinguishes it from `sqlite3ExtraAutoExtInit`. The following query requires the literal spelling and should return `1`.
 
 ```sql
 SELECT EXISTS (
@@ -767,7 +747,7 @@ SELECT EXISTS (
 
 #### Diagnosing a missing `autoexts` view
 
-If the [dispatcher check in the full build](#full-windows-build) returns `1` but the inventory query reports `no such table: information_schema.autoexts`, check registration and activation separately on that connection.
+If the [dispatcher check in the full build](#full-windows-build) returns `1` but the inventory query reports `no such table: information_schema.autoexts`, run both probes on the connection you are diagnosing. In a one-shot invocation, put them before the failing statement.
 
 ```sql
 SELECT EXISTS (SELECT 1 FROM pragma_function_list WHERE name = 'isa') AS has_isa;
@@ -792,13 +772,11 @@ WHERE name IN ('compress','csv','decimal','fuzzer','noop','prefixes','regexp',
 
 Expect `16|1` in the full build and `15|0` in the control without Vec1. A result of `15|1` means Vec1 is present and one of the 15 selected `ext/misc` extensions is missing.
 
-The [inventory][inventory-src] contains distinct names, so the scalar and AVX2 implementations of Vec1 count as one extension. The [stock sources][stock] `rot13.c` and `sha1.c` contribute `rot` and `sha`. The [CSV and Series example](#checking-stock-modules-in-a-library-connection) tests two representative interfaces on a library connection.
+The [inventory][infoschema-src] contains distinct names, so the scalar and AVX2 implementations of Vec1 count as one extension. The [stock sources][stock] `rot13.c` and `sha1.c` contribute `rot` and `sha`. The [CSV and Series example](#checking-stock-modules-in-a-library-connection) tests two representative interfaces on a library connection.
 
 ### Building a client for the packaged libraries
 
-The [export generator][export-tool] accepts C names with an alphanumeric prefix followed by an underscore and names matching `sqlite3[0-9A-Za-z]+Init`, including `sqlite3ExtraAutoExtInit`. It strips optional x86 decoration, so `_sqlite3_open` and `sqlite3_open` both yield `sqlite3_open`. Export generation fails if that name is missing.
-
-On x86 and x64, inspect `dumpbin /exports out\bin\sqlite3.dll` for the expected names. Check SQL registration separately through the matching client. [Exports and import library][exports]
+Return to the MSVC developer prompt. On x86 and x64, inspect `dumpbin /exports out\bin\sqlite3.dll` for the expected names. The [export generator][export-tool] accepts C names with an alphanumeric prefix followed by an underscore and names matching `sqlite3[0-9A-Za-z]+Init`, including `sqlite3ExtraAutoExtInit`. It strips optional x86 decoration, so `_sqlite3_open` and `sqlite3_open` both yield `sqlite3_open`. Export generation fails if that name is missing. [Exports and import library][exports]
 
 The [plain C client][c-client] accepts one SQL string and opens a fresh in-memory database without the shell's startup calls. The source lives under `Current/GCC/tests` and builds with MSVC. For any packaged configuration, save the source as `client.c` in the harness directory. From a matching MSVC developer prompt, build the client alongside the DLL under test.
 
@@ -812,7 +790,7 @@ To build a static client, link `out\lib\static\libsqlite3.lib` and the [matching
 
 #### Checking environment access and binary path reporting
 
-Use the [client built for this package](#building-a-client-for-the-packaged-libraries). For the standard check, clear the three [InfoSchema startup overrides][startup] in the prompt that launches the client. The query checks for both optional interfaces without reading any environment values.
+Run this command block in the MSVC prompt for the package you just built. It clears the three InfoSchema startup overrides, then opens a fresh DLL connection to check for both optional interfaces without reading any environment values.
 
 ```cmd
 set "SQLITE_OMIT_INFOSCHEMA_AUTOACTIVATE="
@@ -821,7 +799,7 @@ set "SQLITE_INFOSCHEMA_SUFFIX="
 out\bin\check-modules.exe "SELECT EXISTS(SELECT 1 FROM pragma_module_list WHERE name='infoschema_environ'), EXISTS(SELECT 1 FROM pragma_function_list WHERE name='infoschema_sqlite_path' AND narg=0);"
 ```
 
-The first column tests for the `infoschema_environ` module, which InfoSchema registers during [activation][info-activate]. The second tests for the zero-argument function `infoschema_sqlite_path()`, which InfoSchema [registers during initialization][info-init] when compiled in, even if automatic activation is disabled.
+The first column tests for the `infoschema_environ` module, which InfoSchema registers during [activation][infoschema-src]. The second tests for the zero-argument function `infoschema_sqlite_path()`, which InfoSchema [registers during initialization][infoschema-src] when compiled in, even if automatic activation is disabled.
 
 | Result | Interpretation |
 | --- | --- |
@@ -840,7 +818,7 @@ out\bin\check-modules.exe "SELECT isa(); SELECT EXISTS(SELECT 1 FROM pragma_modu
 
 On success, `SELECT isa()` prints `NULL`. With both interfaces compiled in, the next row should be `1|1`. If the result remains mixed, check the DLL and its build options.
 
-Skip the following SQL if the function lookup returned zero. Calling an absent function fails at statement preparation. With both interfaces present, the client should print `1` and the path of the binary containing SQLite. If automatic activation is disabled, put `SELECT isa();` before the query in the same argument.
+If the function lookup returned zero, skip the next query. Calling an absent function fails at statement preparation. Otherwise, pass the SQL to `check-modules.exe` as one argument on one line. If automatic activation is disabled, prepend `SELECT isa();` in that same argument. With both interfaces present, expect `1` and the path of the binary containing SQLite.
 
 ```sql
 SELECT EXISTS (
@@ -849,13 +827,13 @@ SELECT EXISTS (
 infoschema_sqlite_path() AS sqlite_path;
 ```
 
-The default shell embeds SQLite and registers some stock modules itself. Its path normally identifies `sqlite3.exe`. The DLL client should identify the packaged `sqlite3.dll`. The [path function][path-lookup] reports the loader's spelling, which can be relative. If image metadata is unavailable, the registered function can return SQL `NULL`.
+The default shell embeds SQLite and registers some stock modules itself. Its path normally identifies `sqlite3.exe`. The DLL client should identify the packaged `sqlite3.dll`. The [path function][infoschema-src] reports the loader's spelling, which can be relative. If image metadata is unavailable, the registered function can return SQL `NULL`.
 
 ### Using a registered virtual table in a view
 
-`PRAGMA trusted_schema;` reports the effective setting on the connection that will run the query. SQLite's library default is `ON`. The compiler option `-DSQLITE_TRUSTED_SCHEMA=1` makes that default explicit. The upstream shell turns it `OFF` when opening a connection in normal mode, so a fresh shell and an application linked to the same build can report different values. An application can change its own setting with the pragma or `SQLITE_DBCONFIG_TRUSTED_SCHEMA`. [Compile-time option][trusted-build] · [PRAGMA trusted_schema][trusted-pragma] · [Shell connection setup][shell-open]
+Run `PRAGMA trusted_schema;` on the connection that will query the view. SQLite's [library default][trusted-build] is `ON`. The compiler option `-DSQLITE_TRUSTED_SCHEMA=1` makes that default explicit. In normal mode the shell's [`open_db()`][shell] turns it `OFF`, so a fresh shell and an application linked to the same build can report different values. The application can change its own setting with the [pragma][trusted-pragma] or `SQLITE_DBCONFIG_TRUSTED_SCHEMA`.
 
-InfoSchema marks its helper modules with `SQLITE_VTAB_INNOCUOUS`. With `PRAGMA trusted_schema=OFF`, the public view `information_schema.functions` can still read its `infoschema_functions` helper, so the [`abs` query in the full build](#full-windows-build) still returns `abs|1`. InfoSchema also marks `infoschema_environ` as innocuous when that module is enabled, so stored views and triggers can read process variables. Use the module lookup above to check whether that access is available. [InfoSchema implementation][infoschema-src]
+[InfoSchema][infoschema-src] marks its helper modules with `SQLITE_VTAB_INNOCUOUS`. With `PRAGMA trusted_schema=OFF`, the public view `information_schema.functions` can still read `infoschema_functions`, so the [`abs` query](#full-windows-build) returns `abs|1`. The same flag on `infoschema_environ` explains the [full launcher's environment access warning](#before-running-the-driver). Check whether the module is enabled with the [DLL probe](#checking-environment-access-and-binary-path-reporting).
 
 The `autoexts` view reads a constant JSON5 array through SQLite's `json_each()`, which is usable with schema trust off. There is no `infoschema_autoexts` module. Check the view in `information_schema.sqlite_schema` or query it directly.
 
@@ -869,7 +847,7 @@ out\bin\check-modules.exe "SELECT name FROM pragma_module_list WHERE name IN ('c
 
 Expect `csv` and `generate_series`. Their build inventory names are `csv` and `series`.
 
-To exercise the CSV and Series modules in the dispatcher example, run the following statements on the same connection. With `client.c`, keep both statements together. CSV supplies the columns `c0` and `c1`. Series supplies the two values used in the join.
+For the join, run both statements on one fresh library connection. Pass them together to `check-modules.exe` as a single double-quoted argument on one line. The temporary table exists only on that connection. CSV supplies `c0` and `c1`, and Series supplies the two values.
 
 ```sql
 CREATE VIRTUAL TABLE temp.sample USING csv(data='alpha,42');
@@ -887,7 +865,7 @@ In a Linux control build with both sources present, `SQLITE_ENABLE_CSV=0` was de
 
 ### Verifying Vec1
 
-For any configuration, start `out\bin\sqlite3.exe -init NUL -list -noheader :memory:` from the matching harness directory or use the shell already open for that build. Repeat the SQL through a [client linked to the library you intend to ship](#building-a-client-for-the-packaged-libraries). These queries work without InfoSchema.
+In CMD, start `out\bin\sqlite3.exe -init NUL -list -noheader :memory:` from the matching harness directory or use the shell already open for that build. Run the SQL there first, then repeat it through a client linked to the library you intend to ship. These queries work without InfoSchema.
 
 #### Interface lookups for every configuration
 
@@ -926,13 +904,20 @@ With Vec1 disabled, neither symbol should appear in the archive or the DLL expor
 
 #### Optional Windows tests
 
-From the harness directory in a matching MSVC developer prompt, run `python -m pytest -q -rs tests/test_vec1.py`. The [native tests][native-tests] require `out\cache\sqlite.zip`, `cl`, `nmake`, `dumpbin` and a [temporary path without spaces][vec-test-path]. Check the skip reasons. If needed, give pytest an empty, disposable directory with `--basetemp`.
+In a matching MSVC developer prompt, change to the harness's `tests` directory. Choose the [smoke tests][vec-fast] for quick feedback or the [four native builds][vec-slow] to check the complete toolchain. The commands are independent.
 
-The [four configurations][vec-test-cases] cover dual Vec1 alongside a second static hook, scalar-only Vec1, disabled Vec1 and the second hook alone. In the last case, the test removes `sqlite_ext_vec1.bat` and `tool\vec1.msc` from its private harness copy. The driver can still build the second extension, whose `alpha_probe()` returns `42`. This fixture is separate from the [Alphabet template](#alphabet-and-ctd-in-the-extension-template).
+```cmd
+python -m pytest -q -rs test_vec1.py
+python -m pytest -q -rs test_vec1_slow.py
+```
 
-The [assertions][vec-test-assertions] check inherited `TLIBS` inputs, object selection, archive symbols, initializer names in the DEF and SQL results in the shell.
+The first file checks the adapter, staging, hook selection and build rules, including the native hook cases. The second needs `out\cache\sqlite.zip` under the harness root, `cl`, `nmake`, `dumpbin` and a temporary path without spaces. Check the [skip reasons][native-tests]. If necessary, give pytest an empty, disposable directory with `--basetemp`.
 
-The [static and import-library clients][vec-test-clients] each open two fresh connections. Between them, the [test program][vec-test-reset] calls `sqlite3_reset_auto_extension()`. The second connection should still receive the compiled-in registrations. Inspect the final DLL exports separately.
+The four builds cover dual Vec1 alongside a second static hook, scalar-only Vec1, disabled Vec1 and the second hook alone. In the last case, the test removes `sqlite_ext_vec1.bat` and `tool\vec1.msc` from its private harness copy. The driver can still build the second extension, whose `alpha_probe()` returns `42`. This fixture is separate from the [Alphabet template](#alphabet-and-ctd-in-the-extension-template).
+
+The tests check inherited `TLIBS` inputs, object selection, archive symbols, the DEF and SQL results in the shell. They also run `dumpbin /exports` on the DLL, require `sqlite3_open`, check the selected initializers and exclude `sqlite3Vec1InitAVX2`. Use the [manual symbol checks](#windows-archive-and-dll-symbols) to inspect your own package.
+
+The static and import-library clients each open two fresh connections. Between them, the test program calls `sqlite3_reset_auto_extension()`. The second connection should still receive the compiled-in registrations.
 
 #### Optional Linux archive and runtime checks
 
@@ -965,12 +950,12 @@ Conda Python's `sqlite3` normally loads the environment's SQLite shared library.
 
 #### Windows DLL replacement
 
-Use the target interpreter in a dedicated environment. Before installing the DLL, decide whether every process that loads it should allow [environment access and binary path reporting](#before-running-the-driver). A direct build can inherit a previous launcher's settings in the same prompt.
+Use the interpreter in the dedicated Conda installation you intend to update. Before installing the DLL, decide whether every process that loads it should allow [environment access and binary path reporting](#before-running-the-driver). A direct build can inherit a previous launcher's settings in the same prompt.
 
 Run the [packaged DLL check](#checking-environment-access-and-binary-path-reporting) first. Require `0|0` if both optional interfaces must be absent. If you need InfoSchema, also confirm that `isa` is registered and that a metadata view works after activation. The full launcher with successful activation should give `1|1`. [Windows replacement procedure][conda-msvc]
 
-1. From the directory containing `sqlite_msbuild.bat`, run `python tool\sqlite3_dll_path.py`. Continue only if it reports `%CONDA_PREFIX%\Library\bin\sqlite3.dll`. An interpreter with SQLite embedded cannot be switched by replacing this file.
-2. Run `dumpbin /dependents out\bin\sqlite3.dll`. For an ICU-enabled build, check the named ICU DLLs and matching data DLL in `%CONDA_PREFIX%\Library\bin`. Updating Conda can change the available version without refreshing the staged ICU copy. The [preflight architecture check][icu-machine] alone cannot establish that the required runtime version is present.
+1. From the directory containing `sqlite_msbuild.bat`, run the [DLL path helper][dll-path] with `python tool\sqlite3_dll_path.py`. Continue only if it reports `%CONDA_PREFIX%\Library\bin\sqlite3.dll`. An interpreter with SQLite embedded cannot be switched by replacing this file.
+2. Run `dumpbin /dependents out\bin\sqlite3.dll`. For an ICU-enabled build, check the named ICU DLLs and matching data DLL in `%CONDA_PREFIX%\Library\bin`. Updating Conda can change the available version without refreshing the staged ICU copy. The [preflight architecture check][msbuild] alone cannot establish that the required runtime version is present.
 3. Close processes using the DLL. Rename the original to an unused backup name before copying `out\bin\sqlite3.dll` into its place. Renaming protects any hard link to Conda's package cache from an in-place overwrite.
 4. In a fresh process using `%CONDA_PREFIX%\python.exe`, repeat the loaded-path check and run a [build-specific query](#checking-the-python-connection). Accept the replacement only if the interpreter loads the intended DLL and the required features return the expected results.
 
@@ -1009,7 +994,7 @@ Before running the [Conda wrapper][conda-wrapper], review the [Linux output root
 
 From the directory containing `sqlite_build_conda.sh`, run `./sqlite_build_conda.sh --preset full`. After preparing the prefix, the wrapper removes the `bin` publication link and `build` directory under the selected output root, keeps the sources and download cache, and rebuilds the requested preset.
 
-Once the native package is published, the wrapper [replaces the real file][conda-install] behind `lib/libsqlite3.so.0` by rename, preserving symlinks and package-cache hard links. It checks which library the prefix's Python actually mapped and compares its bytes with the build. If that verification fails, the wrapper restores the previous Conda library. The new native package remains published. [GCC setup and verification][conda-gcc]
+Once the native package is published, [`install_conda_sqlite`][conda-wrapper] replaces the real file behind `lib/libsqlite3.so.0` by rename, preserving symlinks and package-cache hard links. `verify_conda_sqlite` checks which library the prefix's Python actually mapped and compares its bytes with the build. If that verification fails, the wrapper restores the previous Conda library. The new native package remains published. [GCC setup and verification][conda-gcc]
 
 After the wrapper succeeds, use `./out/conda/bin/python` with the default output root. If you set `OUT_DIR`, use the Python in that root's `conda/bin` directory. Test that interpreter with the verified `lib/libsqlite3.so.0` in its own prefix.
 
@@ -1021,9 +1006,11 @@ Run the [Python check](#checking-the-python-connection) with the wrapper's inter
 
 Use a separate Windows checkout of [SQLiteExtensionTemplate][template] for these examples. The [Alphabet hook][alphabet-hook] stages an extension whose initializer registers `alpha_string()` and the `letters` and `digits` virtual tables. The [CTD hook][ctd-hook] adds plain C routines for direct tests. CTD has no SQLite initializer and contributes no name to `SQLITE_AUTOEXT_LIST`.
 
-**Before building the template DLL**, choose the source revision. The hooks reuse cached C files and headers and fetch missing files from `main`. The CFFI builder reads the API catalogues in the checkout. A stale cache or a download from a different revision can leave the DLL and wrapper with incompatible declarations.
+The template ships [its own initializer patcher][template-patcher]. When the CTD hook passes `ctd.c` to it, the patcher warns and continues. The [MSVC harness patcher][patcher] stops with `no supported initializer definition` on the same file. If you port CTD to that harness, stage and compile its plain C code separately from initializer processing. Pass only modules with supported entry points to `stage_sources.bat`.
 
-For local edits or a pinned checkout, [populate the cache][template-cache] from that checkout. Run these commands in CMD at the template repository root. In a batch file, use `%%F` in place of `%F`.
+**Before building the template DLL**, match the cached C sources and headers to the checkout used by the CFFI builder. The hooks reuse cached files and fetch missing files from `main`. If the cache and the local API catalogues differ, the DLL and wrapper can have incompatible declarations.
+
+To [populate the cache][template-cache] from your checkout, run these commands in CMD at the template repository root. In a batch file, use `%%F` in place of `%F`.
 
 ```cmd
 if not exist "out\cache\SQLiteExtensionTemplate\src" mkdir "out\cache\SQLiteExtensionTemplate\src"
@@ -1068,8 +1055,6 @@ Run `python -m pytest alphabet\tests` for the entire suite. Direct C calls check
 
 ### Project family
 
-The project links locate the source repositories. The script table below identifies which files to inspect when a build step changes.
-
 | Project | Source and interfaces |
 | --- | --- |
 | [SQLite-ICU-MinGW / Current][current] | [Windows/MSVC][msvc] and [Linux/GCC][gcc] build drivers, stock `ext/misc` selections and sibling extension hooks. |
@@ -1084,10 +1069,12 @@ The project links locate the source repositories. The script table below identif
 
 | MSVC file | Responsibility |
 | --- | --- |
-| [`sqlite_msbuild.bat`][build-script] | Stages the `ext/misc` sources, runs the hooks, places the dispatcher, invokes NMake and the export generator, and collects the artifacts. |
+| [`sqlite_msbuild.bat`][build-script] | Selects the stock modules, runs the hooks, places the dispatcher, invokes NMake and the export generator, and collects the artifacts. |
+| [`tool/stage_sources.bat`][stage] | Takes an owner and guard/source pairs, runs the copy, patch and bundle steps, then publishes the definitions and paths on success. |
+| [`tool/copy_here.tcl`][copy-here] | Reserves and copies the selected source files. It also copies auxiliary files and directory trees such as the FP16 headers for PackedBlob. |
 | [`tool/patch_sqlite_misc_autoext.tcl`][patcher] | Adapts ordinary entry points and writes `misc_ext_init.c` for all selected initializers. |
 | [`tool/bundle_extra_src.tcl`][bundler] | Expands local includes in the staged sources destined for `sqlite3.c`. |
-| [`tool/file_utils.tcl`][file-utils] | Provides path checks, temporary files and replacement recovery for the patcher, bundler and Vec1 adapter. |
+| [`tool/file_utils.tcl`][file-utils] | Provides path checks, temporary files and replacement recovery for the copy tool, patcher, bundler and Vec1 adapter. It also tracks ownership of staged sources. |
 | [`sqlite_ext_vec1.bat`][vec-msvc-hook] | Stages Vec1, runs its adapter and the generic patcher, selects objects, requests the dispatcher and appends link inputs and the NMake fragment. |
 | [`tool/patch_sqlite_vec1.tcl`][vec-adapter] | Adapts the upstream initialization and CPU checks and supplies the static entry point. |
 | [`tool/vec1.msc`][vec-msc] | Adds object prerequisites to the archive, DLL and shell and defines the per-object compilation recipes. |
@@ -1105,120 +1092,79 @@ For the corresponding Linux hook and GNU Make fragment, see the [GCC comparison]
 [pblob]: https://github.com/pchemguy/SQLitePackedBlob
 [icuex]: https://github.com/pchemguy/SQLiteICUex
 [infoschema]: https://github.com/pchemguy/SQLiteInfoSchema
-[infoschema-src]: https://github.com/pchemguy/SQLiteInfoSchema/blob/5068949778710a00895d26a37dffab5625cfb9ec/src/infoschema.c
-[infoschema-hook]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_ext_infoschema.bat
+[infoschema-src]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/src/infoschema.c
+[infoschema-hook]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/sqlite_ext_infoschema.bat
 [regexpmatches]: https://github.com/pchemguy/SQLiteRegexpMatches
-[makefile]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/Makefile.msc
-[amalgamator]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/tool/mksqlite3c.tcl
-[main-c]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/main.c
-[library-init]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/main.c#L307-L357
-[vec-extra-init]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/ext/vec1/vec1.c#L13325-L13331
+[makefile]: https://github.com/sqlite/sqlite/blob/master/Makefile.msc
+[amalgamator]: https://github.com/sqlite/sqlite/blob/master/tool/mksqlite3c.tcl
+[main-c]: https://github.com/sqlite/sqlite/blob/master/src/main.c
 [regexp-integration]: https://github.com/pchemguy/SQLiteRegexpMatches#integration
-[build-script]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild.bat
-[patcher]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tool/patch_sqlite_misc_autoext.tcl
-[registry-check]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tool/patch_sqlite_misc_autoext.tcl#L209-L285
-[bundler]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tool/bundle_extra_src.tcl
-[export-tool]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tool/generate_exports.tcl
-[full-launcher]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild_bare_icu_ext_extra.bat
-[registry-example]: https://github.com/pchemguy/SQLiteInfoSchema/blob/5068949778710a00895d26a37dffab5625cfb9ec/README.md#extension-architecture
-[registry]: https://github.com/pchemguy/SQLiteInfoSchema/blob/5068949778710a00895d26a37dffab5625cfb9ec/README.md#autoexts-optional
-[registry-build]: https://github.com/pchemguy/SQLiteInfoSchema/blob/5068949778710a00895d26a37dffab5625cfb9ec/README.md#bundled-sqlite-core
-[environment]: https://github.com/pchemguy/SQLiteInfoSchema/blob/5068949778710a00895d26a37dffab5625cfb9ec/README.md#enabling-process-environment-access
-[sqlite-path]: https://github.com/pchemguy/SQLiteInfoSchema/blob/5068949778710a00895d26a37dffab5625cfb9ec/README.md#sqlite-binary-path
+[build-script]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/sqlite_msbuild.bat
+[patcher]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/patch_sqlite_misc_autoext.tcl
+[bundler]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/bundle_extra_src.tcl
+[export-tool]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/generate_exports.tcl
+[full-launcher]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/sqlite_msbuild_bare_icu_ext_extra.bat
+[registry-example]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#extension-architecture
+[registry]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#autoexts-optional
+[registry-build]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#bundled-sqlite-core
+[environment]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#enabling-process-environment-access
+[sqlite-path]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#sqlite-binary-path
 [hooks]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#project-extension-hooks
-[hook-contract]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/README.md#L761-L773
-[hook-example]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_ext_infoschema.bat#L69-L107
-[alphabet-hook]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/937a9ea394422c79bbf07504d0f4d7b7ad3bd794/sqlite_ext_alphabet.bat
-[alphabet-view]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/937a9ea394422c79bbf07504d0f4d7b7ad3bd794/alphabet/tests/test_virtual_tables.py
-[ctd-hook]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/937a9ea394422c79bbf07504d0f4d7b7ad3bd794/sqlite_ext_ctd.bat
-[template-preset]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/937a9ea394422c79bbf07504d0f4d7b7ad3bd794/sqlite_msbuild_extra.bat
-[template-build]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/937a9ea394422c79bbf07504d0f4d7b7ad3bd794/sqlite_msbuild.md#build-for-the-full-test-suite
-[template-cache]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/937a9ea394422c79bbf07504d0f4d7b7ad3bd794/sqlite_msbuild.md#L130-L139
+[hook-contract]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#adding-a-hook
+[alphabet-hook]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/sqlite_ext_alphabet.bat
+[alphabet-view]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/alphabet/tests/test_virtual_tables.py
+[ctd-hook]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/sqlite_ext_ctd.bat
+[template-preset]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/sqlite_msbuild_extra.bat
+[template-build]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/sqlite_msbuild.md#build-for-the-full-test-suite
+[template-cache]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/sqlite_msbuild.md#building-local-source-edits
 [build-guide]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md
 [presets]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#presets
 [artifacts]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#packaged-artifacts
 [forum]: https://sqlite.org/forum/info/903f721f3e7c0d25
-[ext-header]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/sqlite3ext.h
-[csv-source]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/ext/misc/csv.c
-[pblob-hook]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_ext_pblob.bat
+[ext-header]: https://github.com/sqlite/sqlite/blob/master/src/sqlite3ext.h
+[csv-source]: https://github.com/sqlite/sqlite/blob/master/ext/misc/csv.c
+[pblob-hook]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/sqlite_ext_pblob.bat
 [exports]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#exports-and-import-library
 [stock]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#stock-sqlite-extensions
 [registration]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#post-build-registration-checks
 [trusted-build]: https://sqlite.org/compile.html#trusted_schema
 [trusted-pragma]: https://sqlite.org/pragma.html#pragma_trusted_schema
-[shell-open]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/shell.c.in#L5767-L5774
 [conda-msvc]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#use-sqlite-from-python-in-a-windows-conda-environment
-[conda-wrapper]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/sqlite_build_conda.sh
-[conda-install]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/sqlite_build_conda.sh#L100-L149
-[gcc-root]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/tool/build_root.sh#L3-L17
-[gcc-deps]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/tool/dependencies.sh#L3-L51
-[template-sql]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/937a9ea394422c79bbf07504d0f4d7b7ad3bd794/README.md#run-sql-tests-with-the-active-python
-[template-cffi]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/937a9ea394422c79bbf07504d0f4d7b7ad3bd794/README.md#compile-the-cffi-wrapper-and-run-pytest
-[ctd-cffi]: https://github.com/pchemguy/CFFI_Pytest_C_Testing/blob/d5df9f4c8519bc83d398e161dfaa746d18a483fa/README.md#practical-pytest-and-cffi-patterns
-[harness]: https://github.com/pchemguy/SQLite-ICU-MinGW/tree/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC
-[open-sequence]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/main.c#L3703-L3726
-[open-error]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/main.c#L3745-L3776
+[conda-wrapper]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/sqlite_build_conda.sh
+[gcc-root]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/tool/build_root.sh
+[gcc-deps]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/tool/dependencies.sh
+[template-sql]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/README.md#run-sql-tests-with-the-active-python
+[template-cffi]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/README.md#compile-the-cffi-wrapper-and-run-pytest
+[ctd-cffi]: https://github.com/pchemguy/CFFI_Pytest_C_Testing/blob/main/README.md#practical-pytest-and-cffi-patterns
 [auto-api]: https://sqlite.org/c3ref/auto_extension.html
-[runtime-list]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/loadext.c#L900-L959
-[patch-patterns]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tool/patch_sqlite_misc_autoext.tcl#L54-L139
-[series-source]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/ext/misc/series.c#L975-L990
-[shell-generator]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/tool/mkshellc.tcl#L116-L138
-[shell-inputs]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/shell.c.in#L276-L299
-[shell-register]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/shell.c.in#L5776-L5789
-[stmt-source]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/ext/misc/stmt.c#L322-L347
-[amalgamator-order]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/tool/mksqlite3c.tcl#L493-L507
-[gcc-verify]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/sqlite_build.sh#L441-L475
-[gcc-register]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/tool/sources.sh#L44-L53
-[gcc-assemble]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/sqlite_build.sh#L308-L320
-[gcc-invoke]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/sqlite_build.sh#L482-L493
-[file-utils]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tool/file_utils.tcl
-[builtins]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/main.c#L57-L86
-[inventory-src]: https://github.com/pchemguy/SQLiteInfoSchema/blob/5068949778710a00895d26a37dffab5625cfb9ec/src/infoschema.c#L538-L602
-[icu-flag]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/Makefile.msc#L1179-L1187
-[vec-upstream]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/ext/vec1/vec1.c
-[vec-adapter]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tool/patch_sqlite_vec1.tcl
-[vec-dispatch]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/ext/vec1/vec1.c#L13237-L13333
-[vec-msvc-hook]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_ext_vec1.bat
-[vec-inputs]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_ext_vec1.bat#L34-L49
-[vec-gcc-hook]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/sqlite_ext_vec1.sh
-[vec-msc]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tool/vec1.msc
-[vec-mk]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/tool/vec1.mk
-[static-driver]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild.bat#L757-L815
-[driver-options]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild.bat#L297-L307
-[target-source]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild.bat#L648-L656
-[stock-stage]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild.bat#L669-L745
-[export-step]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild.bat#L831-L850
-[msvc-diagnostics]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild.bat#L385-L400
-[msvc-import]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild.bat#L806-L816
-[icu-machine]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/msbuild.bat#L410-L433
-[icu-reuse]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild.bat#L539-L634
-[nmake-rule]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/Makefile.msc#L1962-L1974
-[nmake-clean]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/Makefile.msc#L2960-L2974
+[runtime-list]: https://github.com/sqlite/sqlite/blob/master/src/loadext.c
+[series-source]: https://github.com/sqlite/sqlite/blob/master/ext/misc/series.c
+[shell-generator]: https://github.com/sqlite/sqlite/blob/master/tool/mkshellc.tcl
+[stmt-source]: https://github.com/sqlite/sqlite/blob/master/ext/misc/stmt.c
+[gcc-register]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/tool/sources.sh
+[file-utils]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/file_utils.tcl
+[vec-upstream]: https://github.com/sqlite/sqlite/blob/master/ext/vec1/vec1.c
+[vec-adapter]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/patch_sqlite_vec1.tcl
+[vec-msvc-hook]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/sqlite_ext_vec1.bat
+[vec-gcc-hook]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/sqlite_ext_vec1.sh
+[vec-msc]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/vec1.msc
+[vec-mk]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/tool/vec1.mk
 [recovery]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#recovery-and-reproducibility
-[collector]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild.bat#L856-L876
-[link-recovery]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/msbuild.bat#L357-L398
-[option-match]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/main.c#L5335-L5362
-[startup]: https://github.com/pchemguy/SQLiteInfoSchema/blob/5068949778710a00895d26a37dffab5625cfb9ec/README.md#startup-settings
-[info-activate]: https://github.com/pchemguy/SQLiteInfoSchema/blob/5068949778710a00895d26a37dffab5625cfb9ec/src/infoschema.c#L1508-L1528
-[info-init]: https://github.com/pchemguy/SQLiteInfoSchema/blob/5068949778710a00895d26a37dffab5625cfb9ec/src/infoschema.c#L1705-L1719
-[path-lookup]: https://github.com/pchemguy/SQLiteInfoSchema/blob/5068949778710a00895d26a37dffab5625cfb9ec/src/infoschema.c#L1233-L1283
-[c-client]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/tests/client.c
+[startup]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#startup-settings
+[c-client]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/tests/client.c
 [static-link]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#static-library-vs-import-library
-[gcc-client]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/GCC/README.md#link-a-c-client
-[callback-test]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/937a9ea394422c79bbf07504d0f4d7b7ad3bd794/alphabet/tests/test_cffi_usage_patterns.py#L9-L30
-[test-dll]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/937a9ea394422c79bbf07504d0f4d7b7ad3bd794/README.md#select-the-sqlite-dll-used-by-pytest
-[snapshot]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/sqlite_msbuild.bat#L411-L449
-[source-revision]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/VERSION#L1
-[prefixes-source]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/ext/misc/prefixes.c#L22-L27
-[init-macros]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/src/sqlite3ext.h#L733-L743
-[nmake-features]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/Makefile.msc#L384-L395
-[vec-dynamic]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/Makefile.msc#L2485-L2513
-[archive-rule]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/Makefile.msc#L1834-L1835
-[link-rules]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/Makefile.msc#L1872-L1885
-[shell-core]: https://github.com/sqlite/sqlite/blob/4f2185f595b57b2c003b2420b8bd225ea8905c81/Makefile.msc#L710-L723
-[native-tests]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/README.md#harness-tests
-[vec-test-path]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tests/test_vec1.py#L203-L216
-[vec-test-cases]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tests/test_vec1.py#L203-L229
-[vec-test-assertions]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tests/test_vec1.py#L251-L292
-[vec-test-reset]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tests/test_vec1.py#L231-L250
-[vec-test-clients]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/8ef082ea547f87e9381118fb68a100e34f2b5922/Current/MSVC/tests/test_vec1.py#L287-L292
+[gcc-client]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/README.md#link-a-c-client
+[callback-test]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/alphabet/tests/test_cffi_usage_patterns.py
+[test-dll]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/README.md#select-the-sqlite-dll-used-by-pytest
+[prefixes-source]: https://github.com/sqlite/sqlite/blob/master/ext/misc/prefixes.c
+[native-tests]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#harness-tests
+[layout]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#directory-layout
+[template-patcher]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/tool/patch_sqlite_misc_autoext.tcl
+[stage]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/stage_sources.bat
+[copy-here]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/copy_here.tcl
+[msbuild]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/msbuild.bat
+[dll-path]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/sqlite3_dll_path.py
+[vec-fast]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tests/test_vec1.py
+[vec-slow]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tests/test_vec1_slow.py
+[gcc-driver]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/GCC/sqlite_build.sh
+[shell]: https://github.com/sqlite/sqlite/blob/master/src/shell.c.in
