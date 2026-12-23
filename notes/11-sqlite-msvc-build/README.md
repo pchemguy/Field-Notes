@@ -1063,7 +1063,6 @@ Run `python -m pytest alphabet\tests` for the entire suite. Direct C calls check
 | [InfoSchema][infoschema] | [`infoschema.c`][infoschema-src] exposes read-only `information_schema` views. `functions` lists SQL functions, `tables` includes ordinary, virtual and shadow tables in `main`, and `stats` reports database and connection measurements. [`autoexts`](#infoschema-and-the-compiled-extension-list) lists compiled extensions in dispatcher builds. [`SQLITE_ENABLE_ENVIRON`](#checking-environment-access-and-binary-path-reporting) adds `environ`, `infoschema_sqlite_path()` and the `sqlite_path` measurement in `stats`. |
 | [PackedBlob][pblob] | `pblob_pack()` and `pblob_unpack()` convert between one-dimensional numeric JSON arrays and packed IEEE binary16 or binary32 BLOBs in either byte order. Uses SQLite's internal JSON routines and FP16 headers. |
 | [RegexpMatches][regexpmatches] | `regexp_matches()` and `regexpi_matches()` return successive non-overlapping matches as a JSON array. The module uses SQLite's JSON internals and the regular-expression compiler in `ext/misc/regexp.c`. The latter file must precede `regexpmatches.c` in the same translation unit. |
-| [Vec1][vec-upstream] | SQLite's `ext/vec1/vec1.c` supplies `vec1` and `vec1_info()`. When Vec1 is enabled, the [MSVC hook][vec-msvc-hook] automatically sets [`VEC1_AVX2`](#choosing-a-vec1-mode) if it is undefined. |
 
 ### Scripts and build rules
 
