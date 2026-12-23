@@ -867,8 +867,9 @@ SELECT name FROM pragma_database_list ORDER BY seq;
 ```
 
 - If `has_isa` is zero, check the InfoSchema hook, its guard and the SQLite binary the client is using.
-- If `isa` exists, look for the attachment under its configured name. If startup activation was suppressed, run `SELECT isa();` on this connection to activate the default views. If InfoSchema is already active, `isa()` leaves the existing schema name and view suffix unchanged.
-- For the default attachment, run `SELECT name FROM information_schema.sqlite_schema WHERE type = 'view' ORDER BY name;`. For a custom attachment such as `meta`, use `meta.sqlite_schema` in that query. Look for `autoexts` with the configured suffix.
+- If InfoSchema is already active, find its attachment in `pragma_database_list`. Automatic activation uses the startup settings. Calling `isa()` again leaves the active schema name and view suffix unchanged.
+- If startup activation was suppressed, the first successful call to `isa` on this connection determines the names. `SELECT isa();` uses `information_schema` and unsuffixed view names, even when the environment specifies `meta` and `_alt`. To use those names, run `SELECT isa('meta', '_alt');` instead.
+- For the default attachment, run `SELECT name FROM information_schema.sqlite_schema WHERE type = 'view' ORDER BY name;`. For a custom attachment such as `meta`, use `meta.sqlite_schema` in that query. Look for `autoexts` or its suffixed name, such as `autoexts_alt`, in the result.
 - If the view is missing from the active schema, check the cached InfoSchema version and the position of `misc_ext_init.c` relative to `infoschema.c`. An older build or reversed source order can leave other views working.
 
 #### Checking the stock selection
@@ -909,9 +910,9 @@ The first column tests for the `infoschema_environ` module, which [InfoSchema][i
 | `0\|1` | The path function is present. Check whether automatic activation was suppressed, for example by `SQLITE_OMIT_INFOSCHEMA_AUTOACTIVATE=1` in the client's environment. |
 | `1\|0` | Unexpected with these hooks. Check the loaded DLL and the registration of both interfaces. |
 
-If InfoSchema is required, use the [missing-view checks](#diagnosing-a-missing-autoexts-view) in `check-modules.exe` to confirm that the DLL registers `isa` and locate the views. Even when the probe returns `1|1`, the view names depend on the startup settings. Query `information_schema.functions` with default names, `meta.functions` with `SQLITE_INFOSCHEMA_NAME=meta` alone, or `information_schema.functions_alt` with `SQLITE_INFOSCHEMA_SUFFIX=_alt` alone.
+If InfoSchema is required, use the [missing-view checks](#diagnosing-a-missing-autoexts-view) in `check-modules.exe` to confirm that the DLL registers `isa` and locate the views. Even a result of `1|1` leaves the schema name and suffix unknown. With automatic activation, query `information_schema.functions` with default names, `meta.functions` with `SQLITE_INFOSCHEMA_NAME=meta` alone, or `information_schema.functions_alt` with `SQLITE_INFOSCHEMA_SUFFIX=_alt` alone.
 
-For `0|1`, confirm that `isa` exists, then activate InfoSchema and repeat the probe **in one invocation**. Each call to `check-modules.exe` opens a fresh connection, so include any query that needs those views in the same argument after `SELECT isa();`.
+For `0|1`, confirm that `isa` exists, then activate InfoSchema and repeat the probe **in one invocation**. Each call to `check-modules.exe` opens a fresh connection, so put any view queries in the same argument after the activation call. Query `information_schema.functions` after the no-argument call below, or `meta.functions_alt` if you use `SELECT isa('meta', '_alt');` instead.
 
 ```cmd
 out\bin\check-modules.exe "SELECT isa(); SELECT EXISTS(SELECT 1 FROM pragma_module_list WHERE name='infoschema_environ'), EXISTS(SELECT 1 FROM pragma_function_list WHERE name='infoschema_sqlite_path' AND narg=0);"
@@ -1020,7 +1021,7 @@ For a scalar comparison, repeat the **whole block** with `root=./out-scalar` and
 
 Compare the archive members with the [GCC object names](#optional-comparison-with-the-linux-build). Both modes provide one dispatcher entry, `sqlite3Vec1Init`. Only the dual archive also contains the internal bridge `sqlite3Vec1InitAVX2`. A successful `grep` establishes only that at least one line matched.
 
-**Optional scalar build for Conda.** To test the scalar build from Python, follow the [wrapper's installation precautions and command block](#optional-linux-wrapper). Keep the `unset` command and replace only the build line with `VEC1_AVX2=0 OUT_DIR=./out-scalar-conda ./sqlite_build_conda.sh --preset full`. Environment switches override the GCC preset defaults. After a successful run, use `./out-scalar-conda/conda/bin/python` for the [Python check](#checking-the-python-connection).
+**Optional scalar build for Conda.** To test the scalar build from Python, follow the [wrapper's installation precautions and command block](#optional-linux-wrapper). Keep the `unset` command and replace the last two commands inside the subshell. Build with `VEC1_AVX2=0 OUT_DIR=./out-scalar-conda ./sqlite_build_conda.sh --preset full`, then run the [Python check](#checking-the-python-connection) with `./out-scalar-conda/conda/bin/python check_sqlite.py`. Environment switches override the GCC preset defaults.
 
 ## 8. Conda and extension testing
 
@@ -1064,11 +1065,11 @@ with closing(sqlite3.connect(":memory:")) as db:
         print("Neither probe function is available.")
 ```
 
-The full Windows build should print `('abc',)` and the SQLite DLL path. If the first result is missing, check ICUex. Compare the path returned by `infoschema_sqlite_path()` with the path that `tool\sqlite3_dll_path.py` reports for this interpreter.
-
-If the script finishes without printing a path line, Python's lookup returned `0` for `has_path`. Compare that result with the second column of the [packaged DLL probe](#checking-environment-access-and-binary-path-reporting). A `1` there means the copy in `out\bin` exposes the function. Use the helper to identify the DLL Python actually loaded. If both lookups return `0`, check the InfoSchema hook and `SQLITE_ENABLE_ENVIRON`.
+The full Windows build should print `('abc',)` followed by the SQLite DLL path. The default GCC full build prints only `('abc',)` because its InfoSchema hook leaves path reporting off. If `('abc',)` is missing from either build's output, check ICUex.
 
 The path function identifies the host SQLite binary even when InfoSchema is loaded separately. A relative path reflects the loader's spelling. Python prints `None` if the function returns SQL `NULL` because image metadata is unavailable. [SQLite binary path][sqlite-path]
+
+For a Windows build with path reporting enabled, compare the path returned by `infoschema_sqlite_path()` with the path that `tool\sqlite3_dll_path.py` reports for this interpreter. If the Python check finishes without a path line, `has_path` was `0`. Compare that result with the second column of the [packaged DLL probe](#checking-environment-access-and-binary-path-reporting). A `1` there means the copy in `out\bin` exposes the function. Use the helper to identify the DLL Python actually loaded. If both lookups return `0`, check the InfoSchema hook and `SQLITE_ENABLE_ENVIRON`.
 
 #### Optional Linux wrapper
 
@@ -1079,19 +1080,20 @@ The [Conda wrapper][conda-wrapper] uses Conda Bootstrap to create or reuse `$OUT
 
 After preparing the prefix, the wrapper removes the `bin` publication link and `build` directory under the selected root. It keeps the sources and download cache, then rebuilds and publishes the requested preset. This example uses `./out-conda` to preserve the native package in `./out`.
 
-Start in the directory containing `sqlite_build_conda.sh` with a fresh Bash session and clear inherited build overrides. The subshell clears the [InfoSchema startup overrides][startup] so the package check can query the default views.
+Start in the directory containing `sqlite_build_conda.sh` with a fresh Bash session and clear inherited build overrides. Save the [Python check](#checking-the-python-connection) as `check_sqlite.py` in that directory. The subshell clears the [InfoSchema startup overrides][startup] so the package check can query the default views. Run Python inside the same subshell to keep those defaults when it opens a new connection.
 
 ```bash
 (
   set -e
   unset SQLITE_OMIT_INFOSCHEMA_AUTOACTIVATE SQLITE_INFOSCHEMA_NAME SQLITE_INFOSCHEMA_SUFFIX
   OUT_DIR=./out-conda ./sqlite_build_conda.sh --preset full
+  ./out-conda/conda/bin/python check_sqlite.py
 )
 ```
 
 Once the native package is published, [`install_conda_sqlite`][conda-wrapper] replaces the real file behind `lib/libsqlite3.so.0` by rename, preserving symlinks and package-cache hard links. `verify_conda_sqlite` checks which library the prefix's Python actually mapped and compares its bytes with the build. If that verification fails, the wrapper restores the previous Conda library. The new native package remains published. [GCC setup and verification][conda-gcc]
 
-After this build succeeds, use `./out-conda/conda/bin/python` for the [Python check](#checking-the-python-connection). Each wrapper build uses the interpreter under `$OUT_DIR/conda/bin` with the verified `lib/libsqlite3.so.0` in that prefix. With `OUT_DIR` unset, the wrapper defaults to `./out` and the interpreter is `./out/conda/bin/python`. The default GCC full build prints only `('abc',)` because its InfoSchema hook leaves path reporting off.
+The last command runs the example with the interpreter under `$OUT_DIR/conda/bin` and the verified `lib/libsqlite3.so.0` in that prefix. With `OUT_DIR` unset, the wrapper defaults to `./out` and the interpreter is `./out/conda/bin/python`. To repeat the default check later, run the `unset` and Python commands together in a new subshell. The calling shell retains its original settings for diagnosis.
 
 ### Alphabet and CTD in the extension template
 
