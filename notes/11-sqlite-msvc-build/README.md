@@ -1035,7 +1035,7 @@ SELECT max(digit) FROM main.hex_digits;
 
 #### Test the C API with CFFI and pytest
 
-[SQLiteExtensionTemplate][template-cffi] uses `USE_TEST=1` to export selected Alphabet and CTD functions from `sqlite3.dll`. This template switch is independent of [Vec1 mode selection](#choosing-a-vec1-mode).
+[SQLiteExtensionTemplate][template-cffi] uses `USE_TEST=1` to export selected Alphabet and CTD functions from `sqlite3.dll`.
 
 In CFFI's **out-of-line API mode**, the builder compiles a Python binding against the component headers and links it to the DLL via `sqlite3.lib`. In **ABI mode**, `ffi.dlopen()` opens the library at runtime without a compiler checking the supplied declarations against those headers.
 
