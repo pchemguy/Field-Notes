@@ -292,7 +292,7 @@ To include an ordinary extension in `sqlite3.c`, put `sqlite_ext_<name>.bat` bes
 
 Choose a distinct initializer and guard for each extension. Two modules exporting `sqlite3_extension_init` both yield `sqlite3ExtensionInit` and `SQLITE_ENABLE_EXTENSION`, even if their filenames differ. Give the staged entry points [module-specific names](https://www.sqlite.org/loadext.html) before conversion, or write an adapter that supplies distinct core initializers.
 
-For example, suppose `demo.c` sits beside the driver and defines `sqlite3_demo_init`. Save the following hook as `sqlite_ext_demo.bat`. It opts in when the caller sets `SQLITE_ENABLE_DEMO=1`. If the module has local dependencies, stage those files under their include names in `%TSRC%` before calling [`stage_sources.bat`][stage].
+For example, suppose `demo.c` sits beside the driver and defines `sqlite3_demo_init`. Save the following hook as `sqlite_ext_demo.bat`. It opts in when the caller sets `SQLITE_ENABLE_DEMO=1`. If `demo.c` includes a sibling `demo.h`, add `--header "%PROJDIR%\demo.h"` to the same call to [`stage_sources.bat`][stage].
 
 ```cmd
 @echo off
@@ -327,32 +327,40 @@ The `sqlite3.c` rule in [`Makefile.msc`][makefile] passes `$(EXTRA_SRC)` to the 
 
 ### Staging sources for the amalgamation
 
-After NMake prepares `out\build\tsrc`, the [driver][build-script] and the hooks for amalgamated extensions call [`tool\stage_sources.bat`][stage] once per group of entry points. The first argument identifies the owner (`ext/misc` for the 15 modules from that directory or `%~nx0` for a hook). Each remaining pair gives a guard suffix and its source path. For example, `ROT "rot13.c"` pairs `SQLITE_ENABLE_ROT` with the module that defines `sqlite3_rot_init`.
+After NMake prepares `out\build\tsrc`, the [driver][build-script] and the hooks for amalgamated extensions call [`tool\stage_sources.bat`][stage] once per group of source files. The first argument identifies the owner (`ext/misc` for the 15 modules from that directory or `%~nx0` for a hook). Each remaining pair specifies how to stage a file. For example, `ROT "rot13.c"` pairs `SQLITE_ENABLE_ROT` with the module that defines `sqlite3_rot_init`. Use `--plain "helper.c"` for C code that needs no SQLite registration. Both kinds of `.c` file are roots of the include graph. The [Alphabet and CTD hooks](#alphabet-and-ctd-in-the-extension-template) illustrate the two cases.
 
-The helper runs three Tcl tools in sequence with SQLite's `out\build\jimsh0.exe`.
+Pass `--header` pairs for the module's local headers, including transitive dependencies, in the same call as its C roots. The helper stages each file by basename, so include `src\helper.h` as `#include "helper.h"`. Use each basename once per driver run. The helper compares names across groups without regard to case. If you copy `helper.h` into `tsrc` first, the copier treats the unclaimed file as SQLite's own and rejects the declaration.
+
+SQLite's `out\build\jimsh0.exe` runs the following steps.
 
 1. **Copy.** [`copy_here.tcl`][copy-here] receives `--files-to "%TSRC%" --owner "%OWNER%"` and the literal source paths. Before copying, it reserves the group's basenames in `tsrc\.extension-owners`. This protects SQLite's own files, other extensions' sources and the reserved dispatcher name `misc_ext_init.c`. A retry must identify the same owner and original source path.
-2. **Patch.** From `tsrc`, [`patch_sqlite_misc_autoext.tcl`][patcher] receives `--expect-guards` followed by the guard and staged filename pairs. Each expected suffix must match the initializer in that particular file. For example, pairing `CSV` with `decimal.c` stops the group before the patcher installs any edits.
-3. **Bundle.** [`bundle_extra_src.tcl`][bundler] expands local includes in the prepared sources. Only after this step succeeds does the batch helper append the guard definitions to the caller's `OPT_XTRA` and the staged file paths to `EXTRA_SRC`.
+2. **Patch guarded sources.** The helper skips this step if the group has no guarded sources. From `tsrc`, [`patch_sqlite_misc_autoext.tcl`][patcher] receives `--expect-guards` followed by the guard and staged filename pairs. Each expected suffix must match the initializer in that particular file. For example, pairing `CSV` with `decimal.c` stops the group before the patcher installs any edits.
+3. **Bundle.** The helper passes the C roots to [`bundle_staged.tcl`][staged-bundler], followed by `--headers` and the declared include basenames when present. This entry point runs [`bundle_extra_src.tcl`][bundler] in staged mode. After successful expansion the helper appends guard definitions to `OPT_XTRA`, guarded C paths to `EXTRA_SRC` and plain C paths to `PLAIN_SRC`. Headers enter the C sources through their includes.
 
 A failed step stops the build and propagates the exit status. Files already copied, ownership reservations and earlier successful groups can remain in place. For a change of ownership or configuration, follow the [rebuild procedure](#rebuilding-after-a-change).
 
 ### Expanding local includes with `bundle_extra_src.tcl`
 
-An extension can depend on private headers or auxiliary C files. Suppose a module contains these directives.
+Suppose an extension originally includes a private header and the implementation of a helper. Both files sit beside the driver.
 
 ```c
 #include "decimal.h"
 #include "some_internal_helper.c"
 ```
 
-Before calling the staging helper, copy the local dependencies into `tsrc` under the names used in those directives. The bundler expands them in place. The compiler still needs any external headers left in the source.
+Pass `--header "%PROJDIR%\decimal.h"` with the module's C source. The helper rejects `.c` files supplied as `--header`. For the second directive, choose one of two ways to bring the implementation into `sqlite3.c`.
+
+* **Include the implementation at this point.** Rename the fragment to `some_internal_helper.inc`, change the directive to `#include "some_internal_helper.inc"` and add `--header "%PROJDIR%\some_internal_helper.inc"` to the same call.
+* **Append the implementation as plain C.** Keep `some_internal_helper.c`, remove its `#include` and add `--plain "%PROJDIR%\some_internal_helper.c"` to the call. Make its declarations visible to the caller, for example through `decimal.h`. The driver appends the plain source after the guarded sources in the same translation unit.
+
+Keeping the `#include` and also passing the file as `--plain` would insert the implementation twice. The compiler still needs any external headers left in the source.
 
 #### Complete include-graph validation
 
-Before changing any file, the script scans the complete reachable local include graph.
+Before rewriting a root, the bundler scans the complete reachable local include graph.
 
-* Each command-line target must be a bare `.c` or `.h` filename directly in `tsrc`. Discovered dependencies may be in subdirectories.
+* In harness mode the roots must be bare `.c` filenames directly in `tsrc`. Each declared header must be reachable by literal includes from a root in that group. If the group declares `helper.h` but reaches only `inc/helper.h`, validation fails before the bundler writes any file.
+* The [standalone invocation](#patching-csv-and-series-in-isolation) of `bundle_extra_src.tcl` accepts bare `.c` or `.h` targets directly in `tsrc`. In either mode, discovered dependencies may be in subdirectories.
 * Both `#include "name"` and `#include <name>` resolve relative to the root of `tsrc`, including directives inside nested headers. The bundler expands existing local files at each include site. A valid relative name absent from the staging tree passes through to the compiler. For example, `<unicode/ucol.h>` reaches the ICU include path. A nested header's quoted include may therefore resolve differently from the compiler's usual search relative to the including file.
 * Absolute include paths and paths that escape the source tree through `..` or a resolved link are rejected.
 * The local include graph must be acyclic. On a cycle, the diagnostic identifies the chain of files involved. Ordinary C include guards do not suppress a cycle during this scan.
@@ -369,7 +377,7 @@ The bundler expands each dependency before inserting it into its parent file. Fo
 | `module.h` | `#include "helper.h"` | 2 |
 | `helper.h` | Contains the leaf definitions | 1 |
 
-When `module.h` is inserted into `module.c`, it already contains the expanded contents of `helper.h`. The PackedBlob hook copies the FP16 include tree into `tsrc` so the bundler can follow includes such as `<fp16/fp16.h>`. [PackedBlob build hook][pblob-hook]
+The harness expands `module.h` in memory and inserts the result, including the contents of `helper.h`, into `module.c`. Both headers keep their original bytes. The [PackedBlob hook][pblob-hook] stages a whole directory so the bundler can follow `#include <fp16/fp16.h>` from `fp16.h`.
 
 #### SQLite public headers
 
@@ -401,24 +409,28 @@ If the first inclusion is inside `#if 0`, it leaves the guard undefined. Two oth
 
 #### File preservation and tracing
 
-The bundler rewrites only files whose contents change. It preserves bytes outside the replaced directives, including mixed line endings and the final-newline state. Lines inserted at an include site use that directive's line ending.
+In harness mode only the selected C roots can be rewritten. Following an include leaves SQLite's own headers and other hooks' files untouched. A standalone call with bare filenames also rewrites changed dependencies in place, starting with the leaves. In both modes the bundler skips unchanged files and preserves bytes outside the replaced directives, including mixed line endings and the final-newline state. Lines inserted at an include site use that directive's line ending.
 
 The bundler sends tracing to stderr by default. Set `BUNDLE_EXTRA_SRC_TRACE=0` to suppress it. Scanned and patched counts go to stdout.
 
 ### File replacement and recovery across the staging tools
 
-Keep [`file_utils.tcl`][file-utils] beside the copy tool, patcher, bundler and Vec1 adapter. All four load the helper from their own directory.
+The copy tool, patcher, bundler and Vec1 adapter load [`file_utils.tcl`][file-utils] from their own directory. Keep all five files together with [`bundle_staged.tcl`][staged-bundler], which loads `bundle_extra_src.tcl` from the same directory.
 
 The patcher validates the whole group before writing. The helper installs replacements one file at a time, including the generated dispatcher. It uses exclusive creation to reserve a numbered temporary file in the destination directory, so it works with a bootstrap Jim that lacks `pid`. The writer closes the temporary file before installing it.
 
 Under Jim Tcl on Windows, the writer first moves the original to a backup. A successful installation removes the backup. If installation fails, the writer tries to restore the original. If restoration also fails, recover the backup at the reported path before retrying. Other supported environments use a forced rename of the staged file.
+
+The [PackedBlob hook][pblob-hook] installs `fp16.h` and the `fp16` directory as a pair before staging `pblob.c`. It calls [`copy_here.tcl`][copy-here] with `--header-tree-to "%TSRC%" --owner "%~nx0"` followed by the two source paths. The copier reserves both names together in `.extension-owners`. If another hook claims either basename with `--header`, the second hook to run fails before it can overwrite the first hook's files.
+
+The copier stages both inputs before replacing either destination. It swaps the directory first and keeps the previous tree until the public header is installed. If the header installation fails, the copier tries to restore the previous tree or removes the newly installed directory on a first build. If rollback fails, inspect the staging path in the diagnostic before retrying. A retry must use the same owner and both original paths. If an older build left unclaimed FP16 files in `tsrc`, move `out\build` aside and [rebuild](#rebuilding-after-a-change).
 
 ### Combined source-preparation sequence
 
 Even with both extension groups off, a normal MSVC build requests `.target_source`. The two group switches determine which steps follow.
 
 1. **`ext/misc` stage (`SQLITE_EXTRA=1`).** In [`:EXTRA_SRC_STOCK`][build-script], the driver changes to `out\sqlite\ext\misc` and passes the 15 selected modules to [the staging helper](#staging-sources-for-the-amalgamation). It then appends `misc_ext_init.c` after those 15 files in `EXTRA_SRC` and defines `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` in `OPT_XTRA`.
-2. **Extension hooks (`USE_EXTRAS=1`).** The driver calls the [sibling hooks](#how-the-msvc-driver-discovers-hooks). Each enabled hook adds its initializer to the same dispatcher. Amalgamated hooks stage their sources in turn. Static extension hooks supply objects and makefile fragments. If the `ext/misc` stage is off and either `EXTRA_SRC` or `STATIC_EXTRA` is defined after the hooks return, the driver prepends `misc_ext_init.c` to `EXTRA_SRC` and defines the dispatcher macro.
+2. **Extension hooks (`USE_EXTRAS=1`).** The driver calls the [sibling hooks](#how-the-msvc-driver-discovers-hooks). Hooks with SQLite initializers register them in the same dispatcher. Amalgamated hooks stage their sources in turn. Static extension hooks supply objects and makefile fragments. If the `ext/misc` stage is off and either `EXTRA_SRC` or `STATIC_EXTRA` is defined after the hooks return, the driver prepends `misc_ext_init.c` to `EXTRA_SRC` and defines the dispatcher macro. It then appends any `PLAIN_SRC` paths to `EXTRA_SRC`, so plain C alone never requests a dispatcher.
 
 The order in `EXTRA_SRC` determines which definitions are visible to later files at compile time. The [dispatcher](#dispatcher-generation) orders the calls by initializer stem, independently of source and hook order. For example, the stem `Foo` sorts before `FooBar`, so `sqlite3FooInit` runs before `sqlite3FooBarInit`.
 
@@ -554,7 +566,7 @@ Each hook checks the value of its batch switch. For example, with `set "SQLITE_E
 
 When enabled, the InfoSchema hook adds `-DSQLITE_ENABLE_ENVIRON` to `OPT_XTRA` only if the batch variable `SQLITE_ENABLE_ENVIRON` is exactly `1`.
 
-[`:BUILD_OPTIONS`][build-script] clears `EXTRA_SRC`, `OPT_XTRA`, `STATIC_EXTRA` and `STATIC_RULES`. It preserves the caller's `TLIBS`. An enabled static hook sets `STATIC_EXTRA=1` to request the dispatcher. Leave this flag unset if no static hook contributes. The driver tests `if defined STATIC_EXTRA`, so even `0` would request the dispatcher.
+[`:BUILD_OPTIONS`][build-script] clears `EXTRA_SRC`, `PLAIN_SRC`, `OPT_XTRA`, `STATIC_EXTRA` and `STATIC_RULES`. It preserves the caller's `TLIBS`. An enabled static hook sets `STATIC_EXTRA=1` to request the dispatcher. Leave this flag unset if no static hook contributes. The driver tests `if defined STATIC_EXTRA`, so even `0` would request the dispatcher.
 
 When `USE_EXTRAS=1`, disable RegexpMatches with `SQLITE_ENABLE_REGEXPMATCHES=0` if `SQLITE_EXTRA=0` because it needs `regexp.c` from `ext/misc`. Likewise, set `SQLITE_ENABLE_ICUEX=0` if `USE_ICU=0`. In the table, “project sources” are the files that the enabled project hooks add to the amalgamation.
 
@@ -1099,7 +1111,7 @@ The last command runs the example with the interpreter under `$OUT_DIR/conda/bin
 
 Use a separate Windows checkout of [SQLiteExtensionTemplate][template] for these examples. The [Alphabet hook][alphabet-hook] stages an extension whose initializer registers `alpha_string()` and the `letters` and `digits` virtual tables. The [CTD hook][ctd-hook] adds plain C routines for direct tests. CTD has no SQLite initializer and contributes no name to `SQLITE_AUTOEXT_LIST`.
 
-The template ships [its own initializer patcher][template-patcher]. When the CTD hook passes `ctd.c` to it, the patcher warns and continues. The [MSVC harness patcher][patcher] stops with `no supported initializer definition` on the same file. If you port CTD to that harness, stage and compile its plain C code separately from initializer processing. Pass only modules with supported entry points to `stage_sources.bat`.
+Both hooks use [the staging helper][template-stage] and supply their local headers with `--header`. Alphabet pairs `ALPHABET` with `alphabet.c`, so the [initializer patcher][template-patcher] checks `sqlite3AlphabetInit` and adds its guarded call to the dispatcher. CTD pairs `--plain` with `ctd.c`, so the helper copies and bundles it without invoking the patcher. In a [CTD-only build][template-ctd-only], `EXTRA_SRC` contains just `ctd.c` and `sqlite_compileoption_used('EXTRA_AUTOEXT')` returns `0`.
 
 Before populating the cache, decide whether to build Alphabet and CTD alone or include the selected `ext/misc` modules. Use **a separate build base** for each configuration, architecture or dependency installation. Headers and libraries live outside `out\build`, and the CFFI builder copies runtime binaries beside the wrapper under `alphabet\src\alphabet`.
 
@@ -1169,10 +1181,11 @@ Run `python -m pytest alphabet\tests` for the entire suite. Direct C calls check
 | MSVC file | Responsibility |
 | --- | --- |
 | [`sqlite_msbuild.bat`][build-script] | Selects the stock modules, runs the hooks, places the dispatcher, invokes NMake and the export generator, and collects the artifacts. |
-| [`tool/stage_sources.bat`][stage] | Takes an owner and guard/source pairs, runs the copy, patch and bundle steps, then publishes the definitions and paths on success. |
-| [`tool/copy_here.tcl`][copy-here] | Reserves and copies the selected source files. It also copies auxiliary files and directory trees such as the FP16 headers for PackedBlob. |
+| [`tool/stage_sources.bat`][stage] | Copies a group of sources and headers for one owner, patches guarded extensions, bundles the C sources and publishes definitions and paths on success. |
+| [`tool/copy_here.tcl`][copy-here] | Reserves and copies sources and headers. For PackedBlob, `--header-tree-to` reserves and installs `fp16.h` and the `fp16` directory as a pair. |
 | [`tool/patch_sqlite_misc_autoext.tcl`][patcher] | Adapts ordinary entry points and writes `misc_ext_init.c` for all selected initializers. |
-| [`tool/bundle_extra_src.tcl`][bundler] | Expands local includes in the staged sources destined for `sqlite3.c`. |
+| [`tool/bundle_staged.tcl`][staged-bundler] | Selects harness mode for all groups. The bundler checks declared headers and rewrites only the selected C roots. |
+| [`tool/bundle_extra_src.tcl`][bundler] | Scans and expands the include graph in both modes. Standalone calls with bare filenames also rewrite changed dependencies. |
 | [`tool/file_utils.tcl`][file-utils] | Provides path checks, temporary files and replacement recovery for the copy tool, patcher, bundler and Vec1 adapter. It also tracks ownership of staged sources. |
 | [`sqlite_ext_vec1.bat`][vec-msvc-hook] | Stages Vec1, runs its adapter and the generic patcher, selects objects, requests the dispatcher and appends link inputs and the NMake fragment. |
 | [`tool/patch_sqlite_vec1.tcl`][vec-adapter] | Adapts the upstream initialization and CPU checks and supplies the static entry point. |
@@ -1202,6 +1215,7 @@ Run `python -m pytest alphabet\tests` for the entire suite. Direct C calls check
 [build-script]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/sqlite_msbuild.bat
 [patcher]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/patch_sqlite_misc_autoext.tcl
 [bundler]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/bundle_extra_src.tcl
+[staged-bundler]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/bundle_staged.tcl
 [export-tool]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/generate_exports.tcl
 [full-launcher]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/sqlite_msbuild_bare_icu_ext_extra.bat
 [registry-example]: https://github.com/pchemguy/SQLiteInfoSchema/blob/main/README.md#extension-architecture
@@ -1260,6 +1274,8 @@ Run `python -m pytest alphabet\tests` for the entire suite. Direct C calls check
 [native-tests]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#harness-tests
 [layout]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#directory-layout
 [template-patcher]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/tool/patch_sqlite_misc_autoext.tcl
+[template-stage]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/tool/stage_sources.bat
+[template-ctd-only]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/sqlite_msbuild.md#build-ctd-alone
 [stage]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/stage_sources.bat
 [copy-here]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/copy_here.tcl
 [msbuild]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/msbuild.bat
