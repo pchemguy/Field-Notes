@@ -292,7 +292,7 @@ To include an ordinary extension in `sqlite3.c`, put `sqlite_ext_<name>.bat` bes
 
 Choose a distinct initializer and guard for each extension. Two modules exporting `sqlite3_extension_init` both yield `sqlite3ExtensionInit` and `SQLITE_ENABLE_EXTENSION`, even if their filenames differ. Give the staged entry points [module-specific names](https://www.sqlite.org/loadext.html) before conversion, or write an adapter that supplies distinct core initializers.
 
-For example, suppose `demo.c` sits beside the driver and defines `sqlite3_demo_init`. Save the following hook as `sqlite_ext_demo.bat`. It opts in when the caller sets `SQLITE_ENABLE_DEMO=1`. If the module has local dependencies, stage those files under their include names in `%TSRC%` before calling [`stage_sources.bat`][stage].
+For example, suppose `demo.c` sits beside the driver and defines `sqlite3_demo_init`. Save the following hook as `sqlite_ext_demo.bat`. It opts in when the caller sets `SQLITE_ENABLE_DEMO=1`. If `demo.c` includes a sibling `demo.h`, add `--header "%PROJDIR%\demo.h"` to the same call to [`stage_sources.bat`][stage].
 
 ```cmd
 @echo off
@@ -327,13 +327,13 @@ The `sqlite3.c` rule in [`Makefile.msc`][makefile] passes `$(EXTRA_SRC)` to the 
 
 ### Staging sources for the amalgamation
 
-After NMake prepares `out\build\tsrc`, the [driver][build-script] and the hooks for amalgamated extensions call [`tool\stage_sources.bat`][stage] once per group of entry points. The first argument identifies the owner (`ext/misc` for the 15 modules from that directory or `%~nx0` for a hook). Each remaining pair gives a guard suffix and its source path. For example, `ROT "rot13.c"` pairs `SQLITE_ENABLE_ROT` with the module that defines `sqlite3_rot_init`.
+After NMake prepares `out\build\tsrc`, the [driver][build-script] and the hooks for amalgamated extensions call [`tool\stage_sources.bat`][stage] once per group of source files. The first argument identifies the owner (`ext/misc` for the 15 modules from that directory or `%~nx0` for a hook). Each remaining pair specifies how to stage a file. For example, `ROT "rot13.c"` pairs `SQLITE_ENABLE_ROT` with the module that defines `sqlite3_rot_init`. Use `--header "helper.h"` for a local include and `--plain "helper.c"` for C code that needs no SQLite registration. The [Alphabet and CTD hooks](#alphabet-and-ctd-in-the-extension-template) illustrate both cases.
 
-The helper runs three Tcl tools in sequence with SQLite's `out\build\jimsh0.exe`.
+SQLite's `out\build\jimsh0.exe` runs the following steps.
 
 1. **Copy.** [`copy_here.tcl`][copy-here] receives `--files-to "%TSRC%" --owner "%OWNER%"` and the literal source paths. Before copying, it reserves the group's basenames in `tsrc\.extension-owners`. This protects SQLite's own files, other extensions' sources and the reserved dispatcher name `misc_ext_init.c`. A retry must identify the same owner and original source path.
-2. **Patch.** From `tsrc`, [`patch_sqlite_misc_autoext.tcl`][patcher] receives `--expect-guards` followed by the guard and staged filename pairs. Each expected suffix must match the initializer in that particular file. For example, pairing `CSV` with `decimal.c` stops the group before the patcher installs any edits.
-3. **Bundle.** [`bundle_extra_src.tcl`][bundler] expands local includes in the prepared sources. Only after this step succeeds does the batch helper append the guard definitions to the caller's `OPT_XTRA` and the staged file paths to `EXTRA_SRC`.
+2. **Patch guarded sources.** The helper skips this step if the group has no guarded sources. From `tsrc`, [`patch_sqlite_misc_autoext.tcl`][patcher] receives `--expect-guards` followed by the guard and staged filename pairs. Each expected suffix must match the initializer in that particular file. For example, pairing `CSV` with `decimal.c` stops the group before the patcher installs any edits.
+3. **Bundle.** [`bundle_extra_src.tcl`][bundler] expands local includes in the prepared sources. After successful expansion the helper appends guard definitions to `OPT_XTRA`, guarded C paths to `EXTRA_SRC` and plain C paths to `PLAIN_SRC`. Headers enter the C sources through their includes.
 
 A failed step stops the build and propagates the exit status. Files already copied, ownership reservations and earlier successful groups can remain in place. For a change of ownership or configuration, follow the [rebuild procedure](#rebuilding-after-a-change).
 
@@ -418,7 +418,7 @@ Under Jim Tcl on Windows, the writer first moves the original to a backup. A suc
 Even with both extension groups off, a normal MSVC build requests `.target_source`. The two group switches determine which steps follow.
 
 1. **`ext/misc` stage (`SQLITE_EXTRA=1`).** In [`:EXTRA_SRC_STOCK`][build-script], the driver changes to `out\sqlite\ext\misc` and passes the 15 selected modules to [the staging helper](#staging-sources-for-the-amalgamation). It then appends `misc_ext_init.c` after those 15 files in `EXTRA_SRC` and defines `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` in `OPT_XTRA`.
-2. **Extension hooks (`USE_EXTRAS=1`).** The driver calls the [sibling hooks](#how-the-msvc-driver-discovers-hooks). Each enabled hook adds its initializer to the same dispatcher. Amalgamated hooks stage their sources in turn. Static extension hooks supply objects and makefile fragments. If the `ext/misc` stage is off and either `EXTRA_SRC` or `STATIC_EXTRA` is defined after the hooks return, the driver prepends `misc_ext_init.c` to `EXTRA_SRC` and defines the dispatcher macro.
+2. **Extension hooks (`USE_EXTRAS=1`).** The driver calls the [sibling hooks](#how-the-msvc-driver-discovers-hooks). Hooks with SQLite initializers register them in the same dispatcher. Amalgamated hooks stage their sources in turn. Static extension hooks supply objects and makefile fragments. If the `ext/misc` stage is off and either `EXTRA_SRC` or `STATIC_EXTRA` is defined after the hooks return, the driver prepends `misc_ext_init.c` to `EXTRA_SRC` and defines the dispatcher macro. It then appends any `PLAIN_SRC` paths to `EXTRA_SRC`, so plain C alone never requests a dispatcher.
 
 The order in `EXTRA_SRC` determines which definitions are visible to later files at compile time. The [dispatcher](#dispatcher-generation) orders the calls by initializer stem, independently of source and hook order. For example, the stem `Foo` sorts before `FooBar`, so `sqlite3FooInit` runs before `sqlite3FooBarInit`.
 
@@ -554,7 +554,7 @@ Each hook checks the value of its batch switch. For example, with `set "SQLITE_E
 
 When enabled, the InfoSchema hook adds `-DSQLITE_ENABLE_ENVIRON` to `OPT_XTRA` only if the batch variable `SQLITE_ENABLE_ENVIRON` is exactly `1`.
 
-[`:BUILD_OPTIONS`][build-script] clears `EXTRA_SRC`, `OPT_XTRA`, `STATIC_EXTRA` and `STATIC_RULES`. It preserves the caller's `TLIBS`. An enabled static hook sets `STATIC_EXTRA=1` to request the dispatcher. Leave this flag unset if no static hook contributes. The driver tests `if defined STATIC_EXTRA`, so even `0` would request the dispatcher.
+[`:BUILD_OPTIONS`][build-script] clears `EXTRA_SRC`, `PLAIN_SRC`, `OPT_XTRA`, `STATIC_EXTRA` and `STATIC_RULES`. It preserves the caller's `TLIBS`. An enabled static hook sets `STATIC_EXTRA=1` to request the dispatcher. Leave this flag unset if no static hook contributes. The driver tests `if defined STATIC_EXTRA`, so even `0` would request the dispatcher.
 
 When `USE_EXTRAS=1`, disable RegexpMatches with `SQLITE_ENABLE_REGEXPMATCHES=0` if `SQLITE_EXTRA=0` because it needs `regexp.c` from `ext/misc`. Likewise, set `SQLITE_ENABLE_ICUEX=0` if `USE_ICU=0`. In the table, “project sources” are the files that the enabled project hooks add to the amalgamation.
 
@@ -1099,7 +1099,7 @@ The last command runs the example with the interpreter under `$OUT_DIR/conda/bin
 
 Use a separate Windows checkout of [SQLiteExtensionTemplate][template] for these examples. The [Alphabet hook][alphabet-hook] stages an extension whose initializer registers `alpha_string()` and the `letters` and `digits` virtual tables. The [CTD hook][ctd-hook] adds plain C routines for direct tests. CTD has no SQLite initializer and contributes no name to `SQLITE_AUTOEXT_LIST`.
 
-The template ships [its own initializer patcher][template-patcher]. When the CTD hook passes `ctd.c` to it, the patcher warns and continues. The [MSVC harness patcher][patcher] stops with `no supported initializer definition` on the same file. If you port CTD to that harness, stage and compile its plain C code separately from initializer processing. Pass only modules with supported entry points to `stage_sources.bat`.
+Both hooks use [the staging helper][template-stage] and supply their local headers with `--header`. Alphabet pairs `ALPHABET` with `alphabet.c`, so the [initializer patcher][template-patcher] checks `sqlite3AlphabetInit` and adds its guarded call to the dispatcher. CTD pairs `--plain` with `ctd.c`, so the helper copies and bundles it without invoking the patcher. In a [CTD-only build][template-ctd-only], `EXTRA_SRC` contains just `ctd.c` and `sqlite_compileoption_used('EXTRA_AUTOEXT')` returns `0`.
 
 Before populating the cache, decide whether to build Alphabet and CTD alone or include the selected `ext/misc` modules. Use **a separate build base** for each configuration, architecture or dependency installation. Headers and libraries live outside `out\build`, and the CFFI builder copies runtime binaries beside the wrapper under `alphabet\src\alphabet`.
 
@@ -1169,7 +1169,7 @@ Run `python -m pytest alphabet\tests` for the entire suite. Direct C calls check
 | MSVC file | Responsibility |
 | --- | --- |
 | [`sqlite_msbuild.bat`][build-script] | Selects the stock modules, runs the hooks, places the dispatcher, invokes NMake and the export generator, and collects the artifacts. |
-| [`tool/stage_sources.bat`][stage] | Takes an owner and guard/source pairs, runs the copy, patch and bundle steps, then publishes the definitions and paths on success. |
+| [`tool/stage_sources.bat`][stage] | Copies a group of sources and headers for one owner, patches guarded extensions, bundles the C sources and publishes definitions and paths on success. |
 | [`tool/copy_here.tcl`][copy-here] | Reserves and copies the selected source files. It also copies auxiliary files and directory trees such as the FP16 headers for PackedBlob. |
 | [`tool/patch_sqlite_misc_autoext.tcl`][patcher] | Adapts ordinary entry points and writes `misc_ext_init.c` for all selected initializers. |
 | [`tool/bundle_extra_src.tcl`][bundler] | Expands local includes in the staged sources destined for `sqlite3.c`. |
@@ -1260,6 +1260,8 @@ Run `python -m pytest alphabet\tests` for the entire suite. Direct C calls check
 [native-tests]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#harness-tests
 [layout]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/README.md#directory-layout
 [template-patcher]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/tool/patch_sqlite_misc_autoext.tcl
+[template-stage]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/tool/stage_sources.bat
+[template-ctd-only]: https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/sqlite_msbuild.md#build-ctd-alone
 [stage]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/stage_sources.bat
 [copy-here]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/tool/copy_here.tcl
 [msbuild]: https://github.com/pchemguy/SQLite-ICU-MinGW/blob/master/Current/MSVC/msbuild.bat
